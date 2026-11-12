@@ -1,0 +1,1683 @@
+<!doctype html>
+<html lang="ru" data-od-deck-protocol="1"><head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Лекция 6. Spec-driven development: AGENTS.md, конституция, антипаттерны</title>
+  <style>
+    /* ===========================================================
+       Deck framework — DO NOT EDIT the rules in this \3c style> block.
+       Edit only inside the second \3c style> block below (per-deck
+       styles) and inside <section class="slide"> bodies.
+
+       Contract this framework provides:
+         - 1920×1080 fixed canvas, scaled to fit the viewport
+         - Only .slide.active is visible at a time
+         - Programmatic prev/next + counter elements kept outside the scaled
+           stage but hidden by default so the host can render the UI chrome
+         - OD Deck Protocol v1 absolute navigation + slide-state events
+         - Keyboard (← → space PgUp PgDn Home End R), half-slide click, and stored
+           position survive iframe focus quirks
+         - "Save as PDF" produces a multi-page vertical PDF, one slide
+           per page, by toggling every slide visible under @media print
+       =========================================================== */
+    :root {
+      /* SLOT: theme tokens — the only top-level CSS the agent edits.
+         Add or override --bg / --fg / --accent / etc. here. */
+      --bg: #ffffff;
+      --fg: #17181c;
+      --muted: #5b5e66;
+      --accent: #1b3a8c;
+      --surface: #ffffff;
+      --shell: #08090d;
+      --warn: #8f1d1d;
+      --accent-bg: #e3ebfb;
+      --warn-bg: #f6e1e1;
+      --l-rules: #2e5a46;
+      --l-proc: #7a5a22;
+      --l-prot: #4f4368;
+      --line: #d9dce2;
+      --code-bg: #f2f3f6;
+      --font-main: "Golos Text", "Segoe UI", system-ui, sans-serif;
+      --font-mono: "Consolas", ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: var(--shell);
+      color: var(--fg);
+      font: 18px/1.5 -apple-system, system-ui, sans-serif;
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+    }
+    .deck-shell {
+      position: fixed;
+      inset: 0;
+      overflow: hidden;
+    }
+    .deck-stage {
+      width: 1920px;
+      height: 1080px;
+      background: var(--bg);
+      position: relative;
+      transform-origin: top left;
+      box-shadow: 0 30px 80px rgba(0, 0, 0, 0.35);
+    }
+    .slide {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+    }
+    /* Visibility toggle hardened with :not(.active) + !important so cascade
+       order can't break it. The previous `.slide { display:none }` rule
+       lost the cascade whenever a per-slide variant class (e.g.
+       `.s-cold { display:grid }`) was declared after it on the same
+       element — every slide silently became visible at once. The
+       `!important` is a belt-and-suspenders against agent code that adds
+       `!important` on variant classes too. */
+    .slide:not(.active) { display: none !important; }
+    /* The active default uses :where() so it has zero specificity. Per-slide
+       variant classes like `.s-cold { display:grid }` or
+       `.s-magazine { display:block }` can override the default flex layout
+       just by declaring `display` — no need for the variant to be more
+       specific. The hide rule above still wins for inactive slides. */
+    :where(.slide.active) { display: flex; flex-direction: column; }
+
+    /* Programmatic chrome — counter + prev/next live outside the scaled
+       stage so the host bridge can read/update them, but they stay hidden
+       in preview, presentation, fullscreen, and new-tab modes. */
+    .deck-counter {
+      position: fixed;
+      bottom: 22px;
+      left: 50%;
+      transform: translateX(-50%);
+      display: none;
+      align-items: center;
+      gap: 4px;
+      background: rgba(10, 14, 26, 0.92);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      padding: 6px;
+      border-radius: 999px;
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      color: #fff;
+      font: 12px/1 ui-monospace, SFMono-Regular, Menlo, monospace;
+      letter-spacing: 0.18em;
+      z-index: 1000;
+    }
+    .deck-counter button {
+      width: 36px; height: 36px;
+      background: transparent;
+      color: #fff;
+      border: 0;
+      border-radius: 50%;
+      font-size: 18px;
+      line-height: 1;
+      cursor: pointer;
+      display: grid;
+      place-items: center;
+      transition: background 0.15s;
+    }
+    .deck-counter button:hover { background: rgba(255, 255, 255, 0.12); }
+    .deck-counter button[disabled] { opacity: 0.3; cursor: default; }
+    .deck-counter .deck-count {
+      padding: 0 14px;
+      letter-spacing: 0.22em;
+    }
+    .deck-counter .deck-count .total { color: rgba(255, 255, 255, 0.5); }
+    .deck-hint {
+      position: fixed;
+      bottom: 26px;
+      right: 28px;
+      color: rgba(255, 255, 255, 0.4);
+      font: 11px/1 ui-monospace, SFMono-Regular, Menlo, monospace;
+      letter-spacing: 0.2em;
+      text-transform: uppercase;
+      z-index: 999;
+      pointer-events: none;
+      display: none;
+    }
+
+    /* Print / PDF stitching — every slide stacks top-to-bottom, one per
+       page. The viewer's "Share → PDF" relies on this; do not remove. */
+    @media print {
+      @page { size: 1920px 1080px; margin: 0; }
+      html, body {
+        width: 1920px !important;
+        height: auto !important;
+        overflow: visible !important;
+        background: #fff !important;
+      }
+      .deck-shell {
+        position: static !important;
+        display: block !important;
+        inset: auto !important;
+      }
+      .deck-stage {
+        width: 1920px !important;
+        height: auto !important;
+        transform: none !important;
+        box-shadow: none !important;
+        position: static !important;
+      }
+      .slide {
+        display: flex !important;
+        position: relative !important;
+        inset: auto !important;
+        width: 1920px !important;
+        height: 1080px !important;
+        page-break-after: always;
+        break-after: page;
+      }
+      .slide:last-child { page-break-after: auto; break-after: auto; }
+      .deck-counter, .deck-hint { display: none !important; }
+    }
+  </style>
+  <style>
+    /* SLOT: per-deck styles — Лекция 6, дизайн-система ИТМО + палитра серии лекций.
+       Golos Text: Black для заголовков, Regular/Medium для текста; superellipse-контейнеры;
+       акцент тёмно-синий, предупреждение тёмно-красный, три слоя — приглушённые тёмные. */
+
+    .slide { font-family: var(--font-main); background: var(--bg); color: var(--fg); }
+    .pad { padding: 60px 88px 120px 88px; }
+    .pad-tight { padding: 52px 48px 116px 48px; }
+
+    /* ---------- F-pattern шапка ---------- */
+    .kicker { font-size: 28px; font-weight: 600; letter-spacing: .07em; text-transform: uppercase; color: var(--muted); }
+    h1.t { font-size: 60px; font-weight: 900; line-height: 1.12; letter-spacing: -0.01em; margin-top: 12px; max-width: 1720px; }
+    .key { font-size: 42px; font-weight: 500; line-height: 1.3; margin-top: 20px; max-width: 1700px; }
+    .key b { font-weight: 700; }
+
+    /* ---------- колонка пунктов ---------- */
+    .pts { list-style: none; display: flex; flex-direction: column; gap: 24px; margin-top: 40px; }
+    .pts li { font-size: 40px; line-height: 1.3; padding-left: 40px; position: relative; }
+    .pts li::before { content: ""; position: absolute; left: 0; top: 15px; width: 16px; height: 16px; background: var(--fg); border-radius: 4px; }
+    .pts li code, .key code, .arow code, .lcard code, .cap code, .tbl code { font-family: var(--font-mono); font-size: .95em; }
+
+    .cap { font-size: 32px; line-height: 1.35; color: var(--muted); }
+    .cap.dark { color: var(--fg); }
+    .bottom { margin-top: auto; font-size: 38px; line-height: 1.3; }
+    .bottom .cap { margin-top: 8px; }
+
+    .grid2 { display: grid; grid-template-columns: 1fr 400px; gap: 48px; margin-top: 36px; flex: 1; min-height: 0; align-items: start; }
+
+    /* ---------- шаблон A: определение ---------- */
+    .def { border: 3px solid var(--accent); border-left: 18px solid var(--accent); background: var(--accent-bg); border-radius: 28px; padding: 44px 52px; font-size: 44px; line-height: 1.32; font-weight: 500; margin-top: 44px; max-width: 1760px; }
+    .src { font-size: 32px; color: var(--muted); margin-top: 28px; line-height: 1.35; }
+    .sub { font-size: 36px; line-height: 1.35; margin-top: 30px; }
+
+    /* ---------- шаблон B: код / терминал / дифф ---------- */
+    .code { background: var(--code-bg); border-radius: 24px; padding: 30px 34px; font-family: var(--font-mono); font-size: 32px; line-height: 1.42; color: #1e2126; white-space: pre; overflow: hidden; align-self: flex-start; }
+    .code .l { display: block; }
+    .code .hl-a { background: var(--accent-bg); box-shadow: inset 8px 0 0 var(--accent); margin: 0 -34px; padding: 0 26px 0 26px; }
+    .code .k { color: #7a2fa8; font-weight: 600; }
+    .code .s { color: #0a6e3a; }
+    .code .md-h { font-weight: 700; }
+    .code .p { color: #5b5e66; }
+    .cont { font-size: 32px; color: var(--muted); margin-bottom: 14px; font-family: var(--font-mono); }
+    .notes { list-style: none; display: flex; flex-direction: column; gap: 26px; padding-top: 6px; }
+    .notes li { font-size: 32px; line-height: 1.32; padding-left: 36px; position: relative; }
+    .notes li::before { content: "→"; position: absolute; left: 0; top: 0; color: var(--accent); font-weight: 700; }
+    .notes li.warn::before { content: "!"; color: var(--warn); }
+
+    .diff { font-family: var(--font-mono); font-size: 32px; line-height: 1.42; border-radius: 20px; overflow: hidden; border: 2px solid var(--line); align-self: flex-start; }
+    .diff .fname { display: block; font-weight: 700; background: #e8eaee; padding: 10px 22px; }
+    .diff .dl { display: block; background: var(--warn-bg); padding: 1px 22px; white-space: pre; }
+    .diff .da { display: block; background: var(--accent-bg); padding: 1px 22px; white-space: pre; }
+    .diff .ctx { display: block; background: var(--code-bg); padding: 1px 22px; white-space: pre; }
+
+    /* ---------- шаблон D: таблицы ---------- */
+    .tbl { border-collapse: collapse; font-size: 38px; line-height: 1.28; }
+    .tbl th { font-size: 30px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); text-align: left; padding: 14px 28px 14px 0; border-bottom: 3px solid var(--fg); font-weight: 600; }
+    .tbl td { padding: 22px 28px 22px 0; border-bottom: 1.5px solid var(--line); vertical-align: top; }
+    .tbl .col-acc { color: var(--accent); font-weight: 700; }
+    .tbl .num-acc { color: var(--accent); font-weight: 800; font-size: 46px; }
+
+    /* ---------- карточки ---------- */
+    .cards3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 32px; margin-top: 40px; }
+    .lcard { border-radius: 28px; padding: 38px 40px; color: #fff; }
+    .lcard h3 { font-size: 44px; font-weight: 900; }
+    .lcard p { font-size: 32px; line-height: 1.34; margin-top: 16px; font-weight: 400; }
+    .c-rules { background: var(--l-rules); }
+    .c-proc { background: var(--l-proc); }
+    .c-prot { background: var(--l-prot); }
+    .c-gray { background: #3a3d44; }
+
+    .cards5 { display: grid; grid-template-columns: repeat(5, 1fr); gap: 24px; margin-top: 40px; }
+    .cards5 .card { border: 2.5px solid var(--fg); border-radius: 24px; padding: 28px 26px; font-size: 30px; line-height: 1.3; font-weight: 600; min-height: 170px; }
+
+    /* ---------- лента-карта ---------- */
+    .rb { display: flex; width: 100%; height: 96px; border-radius: 16px; overflow: hidden; }
+    .rb i { display: block; position: relative; }
+    .rb i span { position: absolute; left: 12px; right: 6px; top: 10px; font-size: 22px; font-weight: 700; line-height: 1.12; color: #fff; white-space: normal; overflow-wrap: break-word; }
+    .rb i small { position: absolute; left: 12px; bottom: 10px; font-size: 22px; color: rgba(255,255,255,.85); font-family: var(--font-mono); }
+    .rb .b1 { background: #b9bdc4; } .rb .b1 span, .rb .b1 small { color: #2a2d33; }
+    .rb .b2, .rb .b3 { background: var(--l-rules); }
+    .rb .b4, .rb .b5 { background: var(--l-proc); }
+    .rb .b6, .rb .b7, .rb .b8 { background: var(--l-prot); }
+    .rb .b9 { background: #3a3d44; min-width: 92px; }
+    .rb-legend { display: flex; gap: 40px; margin-top: 26px; font-size: 30px; align-items: center; }
+    .rb-legend i { width: 26px; height: 26px; border-radius: 8px; display: inline-block; margin-right: 12px; vertical-align: -4px; }
+
+    .foot { position: absolute; left: 88px; right: 88px; bottom: 30px; display: flex; justify-content: space-between; align-items: center; }
+    .pad-tight .foot { left: 48px; right: 48px; }
+    .fnum { font-family: var(--font-mono); font-size: 28px; color: var(--muted); }
+    .rbm { display: flex; width: 430px; height: 16px; border-radius: 6px; overflow: hidden; gap: 3px; }
+    .rbm i { opacity: .3; border-radius: 2px; }
+    .rbm i.on { opacity: 1; box-shadow: 0 0 0 3px var(--fg); }
+    .rbm .b1 { background: #b9bdc4; } .rbm .b2, .rbm .b3 { background: var(--l-rules); }
+    .rbm .b4, .rbm .b5 { background: var(--l-proc); } .rbm .b6, .rbm .b7, .rbm .b8 { background: var(--l-prot); }
+    .rbm .b9 { background: #3a3d44; }
+
+    /* ---------- цикл SDD ---------- */
+    .cyc { display: flex; align-items: stretch; margin-top: 40px; }
+    .cyc .st { border: 3px solid var(--fg); border-radius: 22px; padding: 22px 28px; text-align: center; background: #fff; }
+    .cyc .st b { display: block; font-size: 36px; font-weight: 800; }
+    .cyc .st small { display: block; font-size: 28px; color: var(--muted); margin-top: 8px; line-height: 1.25; }
+    .cyc .cp { display: flex; flex-direction: column; align-items: center; justify-content: center; min-width: 110px; }
+    .cyc .cp svg { width: 34px; height: 34px; }
+    .cyc .cp .ar { width: 64px; height: 6px; background: var(--fg); margin-top: 6px; border-radius: 3px; }
+    .cyc .st.hot { border-color: var(--accent); background: var(--accent-bg); }
+    .cyc .st.hot b { color: var(--accent); }
+    .cyc.mini { margin-top: 24px; transform-origin: top left; }
+    .cyc.mini .st { border-width: 2.5px; border-radius: 16px; padding: 12px 18px; }
+    .cyc.mini .st b { font-size: 28px; }
+    .cyc.mini .st small { font-size: 22px; margin-top: 4px; }
+    .cyc.mini .cp { min-width: 74px; }
+    .cyc.mini .cp svg { width: 24px; height: 24px; }
+    .cyc.mini .cp .ar { width: 42px; height: 5px; margin-top: 4px; }
+
+    /* ---------- карточка антипаттерна ---------- */
+    .mini-ind { display: flex; gap: 26px; align-items: center; font-family: var(--font-mono); font-size: 34px; font-weight: 700; color: var(--muted); }
+    .mini-ind b { color: var(--warn); font-size: 44px; }
+    .arows { display: flex; flex-direction: column; gap: 22px; margin-top: 36px; }
+    .arow { display: grid; grid-template-columns: 300px 1fr; gap: 20px; align-items: start; border: 2.5px solid var(--line); border-radius: 22px; padding: 24px 30px; }
+    .arow .alab { display: flex; gap: 14px; align-items: center; font-size: 30px; font-weight: 800; text-transform: uppercase; letter-spacing: .04em; padding-top: 2px; }
+    .arow .alab svg { width: 36px; height: 36px; flex: none; }
+    .arow .atxt { font-size: 36px; line-height: 1.3; }
+    .arow.sym { border-color: var(--warn); } .arow.sym .alab { color: var(--warn); }
+    .arow.cure { border-color: var(--accent); } .arow.cure .alab { color: var(--accent); }
+    .arows.tight { gap: 16px; }
+    .arows.tight .arow { padding: 16px 24px; grid-template-columns: 240px 1fr; }
+    .arows.tight .atxt { font-size: 32px; }
+    .arows.tight .alab { font-size: 28px; gap: 10px; }
+    .arows.tight .alab svg { width: 30px; height: 30px; }
+
+    /* ---------- бейджи и числа ---------- */
+    .badge { display: inline-block; padding: 8px 20px; border-radius: 999px; background: #e8eaee; color: #3a3d44; font-family: var(--font-mono); font-size: 26px; margin-top: 16px; }
+    .bignum { font-size: 200px; font-weight: 900; color: var(--accent); line-height: 1.04; letter-spacing: -0.02em; white-space: nowrap; }
+    .tbl-tight td { padding: 13px 28px 13px 0; }
+    .tbl-tight th { padding: 10px 28px 10px 0; }
+    .bignum small { font-size: 90px; font-weight: 900; }
+    .bigcap { font-size: 32px; line-height: 1.3; margin-top: 20px; max-width: 560px; }
+
+    /* ---------- полоса контекста ---------- */
+    .ctx-strip { display: flex; height: 100px; border-radius: 18px; overflow: hidden; border: 2.5px solid var(--line); font-size: 28px; font-weight: 600; }
+    .ctx-strip > div { display: flex; align-items: center; justify-content: center; text-align: center; padding: 8px 14px; line-height: 1.2; }
+    .cs-sys { background: #4a4d55; color: #fff; }
+    .cs-tool { background: #6e7178; color: #fff; }
+    .cs-rules { background: var(--l-rules); color: #fff; }
+    .cs-spec { background: var(--accent-bg); color: var(--accent); border: 4px solid var(--accent); font-weight: 800; }
+    .cs-free { background: #e8eaee; color: #5b5e66; flex-grow: 5 !important; }
+    .cs-junk { background: #fff; color: var(--warn); border: 4px dashed var(--warn); }
+    .cs-new { background: var(--accent-bg); color: var(--accent); }
+
+    /* ---------- графики (слайд 45) ---------- */
+    .chart { display: flex; flex-direction: column; gap: 18px; }
+    .chart .ttl { font-size: 30px; font-weight: 700; }
+    .bar-row { display: flex; align-items: center; gap: 18px; }
+    .bar-label { font-family: var(--font-mono); font-size: 28px; color: var(--fg); width: 76px; }
+    .bar-track { flex: 1; height: 52px; background: #eceef2; border-radius: 10px; overflow: hidden; }
+    .bar { height: 100%; border-radius: 8px 0 0 8px; background: var(--warn); }
+    .bar.was { background: #9aa0a8; }
+    .bar-value { font-family: var(--font-mono); font-size: 30px; font-weight: 700; width: 150px; }
+
+    /* ---------- схемы ---------- */
+    .node { border: 3px solid var(--fg); border-radius: 22px; padding: 22px 30px; font-size: 34px; font-weight: 700; background: #fff; text-align: center; }
+    .node small { display: block; font-size: 27px; font-weight: 400; color: var(--muted); margin-top: 8px; }
+    .node.acc { border-color: var(--accent); background: var(--accent-bg); color: var(--accent); }
+    .node.warn { border-color: var(--warn); }
+    .harrow { display: flex; align-items: center; color: var(--muted); }
+    .harrow .ln { width: 70px; height: 6px; background: var(--muted); border-radius: 3px; }
+    .harrow svg { width: 34px; height: 34px; }
+    .harrow.warnc .ln { background: var(--warn); }
+    .vline { width: 6px; height: 60px; background: var(--muted); border-radius: 3px; margin: 0 auto; }
+
+    /* ---------- разделители ---------- */
+    .s-div { padding: 80px 88px 100px; }
+    .dnum { font-size: 150px; font-weight: 900; line-height: 1; }
+    .s-div h1 { font-size: 84px; font-weight: 900; line-height: 1.1; margin-top: 18px; max-width: 1700px; letter-spacing: -0.01em; }
+    .s-div .take { font-size: 40px; font-weight: 500; margin-top: 26px; line-height: 1.3; max-width: 1650px; }
+    .s-div .rb { margin-top: auto; height: 64px; }
+    .s-div .rb i span { top: 8px; font-size: 21px; }
+    .s-div .rb i small { display: none; }
+    .rb .b1.lit, .rb .b2.lit, .rb .b3.lit, .rb .b4.lit, .rb .b5.lit, .rb .b6.lit, .rb .b7.lit, .rb .b8.lit, .rb .b9.lit { box-shadow: inset 0 0 0 5px #17181c; }
+
+    /* ---------- прочее ---------- */
+    .itmo { display: flex; align-items: center; gap: 14px; font-weight: 900; font-size: 40px; letter-spacing: .02em; }
+    .itmo i { width: 18px; height: 18px; border-radius: 50%; background: var(--fg); display: inline-block; }
+    .chain { font-family: var(--font-mono); font-size: 30px; color: var(--muted); }
+    .wline { border-left: 10px solid var(--warn); padding: 6px 0 6px 28px; }
+    .okline { border-left: 10px solid var(--accent); padding: 6px 0 6px 28px; }
+  </style>
+</head>
+<body>
+  <div class="deck-shell">
+    <div class="deck-stage" id="deck-stage">
+
+      <!-- Слайд 1 — Титул -->
+      <section class="slide active pad" data-screen-label="01 Титул">
+        <div class="itmo">ITMO<i></i></div>
+        <div style="margin-top:150px;">
+          <div class="kicker">Дисциплина «Технологии ИИ в разработке ПО» · Лекция 6</div>
+          <h1 class="t" style="font-size:84px; max-width:1740px; margin-top:28px;">Spec-driven development: AGENTS.md, конституция, антипаттерны</h1>
+        </div>
+        <div class="chain" style="margin-top:auto;"><code>AGENTS.md</code> → <code>constitution.md</code> → <code>spec.md</code> → <code>plan.md</code> → <code>tasks.md</code></div>
+      </section>
+
+      <!-- Слайд 2 — План лекции -->
+      <section class="slide pad" data-screen-label="02 План лекции">
+        <div class="kicker">План лекции</div>
+        <h1 class="t">90 минут · девять блоков · три слоя дисциплины</h1>
+        <p class="key">От «просто попросить агента» — к инженерной дисциплине: правила, процесс, защита.</p>
+        <div style="margin-top:56px;">
+          <div class="rb">
+            <i class="b1" style="flex:10"><span>Почему не работает</span><small>10</small></i>
+            <i class="b2" style="flex:12"><span>AGENTS.md</span><small>12</small></i>
+            <i class="b3" style="flex:10"><span>Конституция</span><small>10</small></i>
+            <i class="b4" style="flex:14"><span>SDD</span><small>15</small></i>
+            <i class="b5" style="flex:10"><span>Library-First и CLI-First</span><small>10</small></i>
+            <i class="b6" style="flex:14"><span>Антипаттерны</span><small>15</small></i>
+            <i class="b7" style="flex:8"><span>Тесты и CI</span><small>8</small></i>
+            <i class="b8" style="flex:7"><span>Diff</span><small>7</small></i>
+            <i class="b9" style="flex:4"><span>Итоги</span><small>3</small></i>
+          </div>
+          <div class="rb-legend">
+            <span><i style="background:#b9bdc4"></i>Вступление</span>
+            <span><i style="background:var(--l-rules)"></i>Правила: блоки 2–3</span>
+            <span><i style="background:var(--l-proc)"></i>Процесс: блоки 4–5</span>
+            <span><i style="background:var(--l-prot)"></i>Защита: блоки 6–8</span>
+            <span><i style="background:#3a3d44"></i>Итоги</span>
+          </div>
+        </div>
+        <div class="foot"><span class="fnum">—</span><div class="rbm"><i class="b1 on" style="flex:10"></i><i class="b2" style="flex:12"></i><i class="b3" style="flex:10"></i><i class="b4" style="flex:15"></i><i class="b5" style="flex:10"></i><i class="b6" style="flex:15"></i><i class="b7" style="flex:8"></i><i class="b8" style="flex:7"></i><i class="b9" style="flex:3"></i></div></div>
+      </section>
+
+      <!-- Слайд 3 — Разделитель блока 1 -->
+      <section class="slide s-div" data-screen-label="03 Блок 1">
+        <div class="dnum" style="color:var(--muted);">1</div>
+        <h1>Почему «просто попросить» не работает</h1>
+        <p class="take">Агент не видит проект целиком — он его обходит.</p>
+        <div class="rb">
+          <i class="b1 lit" style="flex:10"><span>Почему не работает</span></i>
+          <i class="b2" style="flex:12"><span>AGENTS.md</span></i>
+          <i class="b3" style="flex:10"><span>Конституция</span></i>
+          <i class="b4" style="flex:14"><span>SDD</span></i>
+          <i class="b5" style="flex:10"><span>Library-First и CLI-First</span></i>
+          <i class="b6" style="flex:14"><span>Антипаттерны</span></i>
+          <i class="b7" style="flex:8"><span>Тесты и CI</span></i>
+          <i class="b8" style="flex:7"><span>Diff</span></i>
+          <i class="b9" style="flex:4"><span>Итоги</span></i>
+        </div>
+      </section>
+
+      <!-- Слайд 4 — 1.1 Дело не в промптах -->
+      <section class="slide pad" data-screen-label="04 1.1 Дисциплина">
+        <div style="background:#eceef2; border-radius:14px; padding:12px 24px; font-size:28px; color:#3a3d44; align-self:flex-start;">Лекция 5: агент = модель + harness · цикл plan → act → observe · стоп-условия</div>
+        <div class="kicker" style="margin-top:30px;">Блок 1 · Почему «просто попросить» не работает</div>
+        <h1 class="t">Дело не в промптах. Дело в дисциплине</h1>
+        <p class="key">Три части лекции: правила, процесс, защита.</p>
+        <div class="cards3">
+          <div class="lcard c-rules"><h3>Правила</h3><p>AGENTS.md и конституция: что агенту можно и нельзя.</p></div>
+          <div class="lcard c-proc"><h3>Процесс</h3><p>Spec-driven development, Library-First, CLI-First: как ставить задачи.</p></div>
+          <div class="lcard c-prot"><h3>Защита</h3><p>Антипаттерны, тесты, CI, ревью диффа: как не дать агенту всё сломать.</p></div>
+        </div>
+        <div class="foot"><span class="fnum">1.1</span><div class="rbm"><i class="b1 on" style="flex:10"></i><i class="b2" style="flex:12"></i><i class="b3" style="flex:10"></i><i class="b4" style="flex:15"></i><i class="b5" style="flex:10"></i><i class="b6" style="flex:15"></i><i class="b7" style="flex:8"></i><i class="b8" style="flex:7"></i><i class="b9" style="flex:3"></i></div></div>
+      </section>
+
+      <!-- Слайд 5 — 1.2 Агент не видит проект -->
+      <section class="slide pad" data-screen-label="05 1.2 Обход проекта">
+        <div class="kicker">Блок 1 · Почему «просто попросить» не работает</div>
+        <h1 class="t">Агент не видит проект целиком. Никогда</h1>
+        <p class="key">Агент не читает проект — он его обходит, файл за файлом.</p>
+        <div class="grid2" style="grid-template-columns:520px 1fr;">
+          <p class="cap">Контекст ещё делят системный промпт, описания инструментов и история сессии — лекции 3 и 5.</p>
+          <table class="tbl">
+            <tbody><tr><th>Проект</th><th>Файлов</th><th>Строк</th><th>Токенов (≈10 на строку)</th></tr>
+            <tr><td>Учебный</td><td>10</td><td>1 000</td><td class="num-acc">10 000</td></tr>
+            <tr><td>Небольшой</td><td>100</td><td>10 000</td><td class="num-acc">100 000</td></tr>
+            <tr><td>Реальный</td><td>500</td><td>50 000</td><td class="num-acc">500 000</td></tr>
+          </tbody></table>
+        </div>
+        <p class="cap" style="margin-top:auto;">Дальше — context rot: чем больше контекста, тем менее надёжно модель им пользуется (лекция 3).</p>
+        <div class="foot"><span class="fnum">1.2</span><div class="rbm"><i class="b1 on" style="flex:10"></i><i class="b2" style="flex:12"></i><i class="b3" style="flex:10"></i><i class="b4" style="flex:15"></i><i class="b5" style="flex:10"></i><i class="b6" style="flex:15"></i><i class="b7" style="flex:8"></i><i class="b8" style="flex:7"></i><i class="b9" style="flex:3"></i></div></div>
+      </section>
+
+      <!-- Слайд 6 — 1.3 Поиск как новичок -->
+      <section class="slide pad" data-screen-label="06 1.3 Поиск кода">
+        <div class="kicker">Блок 1 · Почему «просто попросить» не работает</div>
+        <h1 class="t">Агент ищет код как новичок без наставника</h1>
+        <p class="key">Одиннадцать изученных агентских систем не пользуются векторным поиском по коду.</p>
+        <div class="grid2" style="grid-template-columns:1fr 560px;">
+          <ul class="pts">
+            <li><code>grep</code></li>
+            <li>список файлов</li>
+            <li>чтение по частям</li>
+          </ul>
+          <div style="text-align:left;">
+            <div class="bignum">11</div>
+            <p class="bigcap">агентских систем изучено</p>
+            <span class="badge">Harness Engineering, 2026</span>
+          </div>
+        </div>
+        <p class="bottom">Каждый шаг поиска стоит токенов; один большой файл — по цене десятка шагов.</p>
+        <p class="src" style="margin-top:14px;">P. Barbaste et al. Harness Engineering: Anatomy, Architecture, and Evolution of Coding Agents — A Source-Code Study of Eleven Systems, 2026 — arXiv:2609.00006</p>
+        <div class="foot"><span class="fnum">1.3</span><div class="rbm"><i class="b1 on" style="flex:10"></i><i class="b2" style="flex:12"></i><i class="b3" style="flex:10"></i><i class="b4" style="flex:15"></i><i class="b5" style="flex:10"></i><i class="b6" style="flex:15"></i><i class="b7" style="flex:8"></i><i class="b8" style="flex:7"></i><i class="b9" style="flex:3"></i></div></div>
+      </section>
+
+      <!-- Слайд 7 — 1.4 Главного нет в коде -->
+      <section class="slide pad" data-screen-label="07 1.4 Неявное знание">
+        <div class="kicker">Блок 1 · Почему «просто попросить» не работает</div>
+        <h1 class="t">Главного нет в коде: конвенции, история, решения</h1>
+        <p class="key">Решений, оставшихся в чатах, для агента не существует (принцип OpenAI, лекция 5).</p>
+        <ul class="pts" style="max-width:1500px;">
+          <li>Конвенции — «так у нас не принято», «эти файлы не трогаем»</li>
+          <li>История — что было попыткой, что легаси</li>
+          <li>Решения — договорённости из чатов, созвонов и переписок</li>
+        </ul>
+        <p class="bottom wline" style="max-width:1500px;">На учебном проекте «просто попросить» работает; на реальном агент без инструкций изобретает свои конвенции — и вы узнаете об этом на ревью.</p>
+        <div class="foot"><span class="fnum">1.4</span><div class="rbm"><i class="b1 on" style="flex:10"></i><i class="b2" style="flex:12"></i><i class="b3" style="flex:10"></i><i class="b4" style="flex:15"></i><i class="b5" style="flex:10"></i><i class="b6" style="flex:15"></i><i class="b7" style="flex:8"></i><i class="b8" style="flex:7"></i><i class="b9" style="flex:3"></i></div></div>
+      </section>
+
+      <!-- Слайд 8 — Разделитель блока 2 -->
+      <section class="slide s-div" data-screen-label="08 Блок 2">
+        <div class="dnum" style="color:var(--l-rules);">2</div>
+        <h1>AGENTS.md</h1>
+        <p class="take">README для сущности, которая прочитает его перед каждым изменением кода.</p>
+        <div class="rb">
+          <i class="b1" style="flex:10"><span>Почему не работает</span></i>
+          <i class="b2 lit" style="flex:12"><span>AGENTS.md</span></i>
+          <i class="b3" style="flex:10"><span>Конституция</span></i>
+          <i class="b4" style="flex:14"><span>SDD</span></i>
+          <i class="b5" style="flex:10"><span>Library-First и CLI-First</span></i>
+          <i class="b6" style="flex:14"><span>Антипаттерны</span></i>
+          <i class="b7" style="flex:8"><span>Тесты и CI</span></i>
+          <i class="b8" style="flex:7"><span>Diff</span></i>
+          <i class="b9" style="flex:4"><span>Итоги</span></i>
+        </div>
+      </section>
+
+      <!-- Слайд 9 — 2.1 Определение AGENTS.md -->
+      <section class="slide pad" data-screen-label="09 2.1 AGENTS.md">
+        <div class="kicker">Блок 2 · AGENTS.md</div>
+        <h1 class="t">Разница с README — в читателе, а не в формате</h1>
+        <div class="grid2" style="grid-template-columns:1fr 520px; margin-top:24px;">
+          <div>
+            <div class="def" style="font-size:38px; margin-top:16px;">AGENTS.md — простой открытый формат для управления кодинг-агентами, которым пользуются больше 60 тысяч открытых проектов. Думайте о нём как о README для агентов: отдельное, предсказуемое место, куда вы кладёте контекст и инструкции, помогающие ИИ-агенту работать с вашим проектом.</div>
+            <p class="src">Источник: agents.md, открытый стандарт (перевод) — agents.md</p>
+          </div>
+          <div style="background:var(--code-bg); border-radius:24px; padding:30px 34px; font-family:var(--font-mono); font-size:30px; line-height:1.7;">
+            <div class="l">my-project/</div>
+            <div class="l" style="background:var(--accent-bg); box-shadow:inset 8px 0 0 var(--accent); margin:0 -34px; padding:0 26px; color:var(--accent); font-weight:700;">├─ AGENTS.md</div>
+            <div class="l">├─ notify/</div>
+            <div class="l">├─ tests/</div>
+            <div class="l">└─ docs/</div>
+            <div class="l" style="color:var(--muted); margin-top:18px;">↑ читается в начале каждой сессии</div>
+          </div>
+        </div>
+        <div class="foot"><span class="fnum">2.1</span><div class="rbm"><i class="b1" style="flex:10"></i><i class="b2 on" style="flex:12"></i><i class="b3" style="flex:10"></i><i class="b4" style="flex:15"></i><i class="b5" style="flex:10"></i><i class="b6" style="flex:15"></i><i class="b7" style="flex:8"></i><i class="b8" style="flex:7"></i><i class="b9" style="flex:3"></i></div></div>
+      </section>
+
+      <!-- Слайд 10 — 2.2 Пять карточек -->
+      <section class="slide pad" data-screen-label="10 2.2 Что записывать">
+        <div class="kicker">Блок 2 · AGENTS.md</div>
+        <h1 class="t">Команды, конвенции, грабли — ничего сверх</h1>
+        <p class="key">Записывайте только то, чего в коде нет.</p>
+        <p class="cap" style="margin-top:24px;">Каждая строка файла съедает внимание агента в каждой задаче, даже там, где она не нужна.</p>
+        <div class="cards5">
+          <div class="card">Обзор проекта</div>
+          <div class="card">Команды сборки и тестов</div>
+          <div class="card">Стиль кода</div>
+          <div class="card">Инструкции по тестированию</div>
+          <div class="card">Вопросы безопасности</div>
+        </div>
+        <p class="bottom">Плюс всё, что вы сказали бы новому коллеге: формат коммитов, грабли, шаги деплоя.</p>
+        <div class="foot"><span class="fnum">2.2</span><div class="rbm"><i class="b1" style="flex:10"></i><i class="b2 on" style="flex:12"></i><i class="b3" style="flex:10"></i><i class="b4" style="flex:15"></i><i class="b5" style="flex:10"></i><i class="b6" style="flex:15"></i><i class="b7" style="flex:8"></i><i class="b8" style="flex:7"></i><i class="b9" style="flex:3"></i></div></div>
+      </section>
+
+      <!-- Слайд 11 — 2.2 Проверка перед записью -->
+      <section class="slide pad" data-screen-label="11 2.2 Проверка">
+        <div class="kicker">Блок 2 · AGENTS.md</div>
+        <h1 class="t">Не записывайте то, что агент видит сам</h1>
+        <div class="def" style="margin-top:36px;">Проверка перед тем, как что-то записать: 1) агент может найти это, читая код? 2) он вообще пойдёт смотреть? Если оба ответа «да», не записывайте.</div>
+        <p class="src">Источник: Anthropic, Claude Code best practices (перевод) — anthropic.com/engineering/claude-code-best-practices</p>
+        <p class="sub">Структуру папок и фреймворк тестов агент найдёт быстрее, чем вы это напишете.</p>
+        <div class="foot"><span class="fnum">2.2</span><div class="rbm"><i class="b1" style="flex:10"></i><i class="b2 on" style="flex:12"></i><i class="b3" style="flex:10"></i><i class="b4" style="flex:15"></i><i class="b5" style="flex:10"></i><i class="b6" style="flex:15"></i><i class="b7" style="flex:8"></i><i class="b8" style="flex:7"></i><i class="b9" style="flex:3"></i></div></div>
+      </section>
+
+      <!-- Слайд 12 — 2.3 AGENTS.md: команды -->
+      <section class="slide pad" data-screen-label="12 2.3 Код AGENTS.md" style="padding:60px 48px 116px 48px;">
+        <div class="kicker">Блок 2 · AGENTS.md</div>
+        <h1 class="t">Команды точные — агент не изобретает unittest</h1>
+        <p class="key">Структура трёхчастная: команды, конвенции, грабли.</p>
+        <div class="grid2" style="grid-template-columns:1fr 330px; gap:26px; margin-top:24px;">
+          <pre class="code"><span class="l"><span class="md-h"># Сервис уведомлений</span></span><span class="l"> </span><span class="l">Python 3.12, FastAPI, pytest. Ядро — библиотека `notify/`,</span><span class="l">поверх неё — CLI и HTTP.</span><span class="l"> </span><span class="l"><span class="md-h">## Команды</span></span><span class="l">- Тесты: `pytest -q`</span><span class="l">- Линтер и типы: `ruff check . &amp;&amp; mypy notify/`</span><span class="l">- Запуск: `uvicorn app:app --reload`</span><span class="l"> </span><span class="l"><span class="md-h">## Конвенции</span></span><span class="l hl-a">- Время внутри ядра — только UTC. Часовой пояс добавляется при выводе.</span><span class="l">- Тексты сообщений — в `notify/templates.py`, не строками в коде.</span></pre>
+          <ul class="notes">
+            <li>Команды точные — агент не изобретает unittest для проекта на pytest</li>
+            <li>Подсвеченная строка — это пункт 4 конституции, вернётся в блоке 8</li>
+            <li>Тексты сообщений — в <code>templates.py</code>, не строками в коде</li>
+          </ul>
+        </div>
+        <div class="foot" style="left:48px; right:48px;"><span class="fnum">2.3</span><div class="rbm"><i class="b1" style="flex:10"></i><i class="b2 on" style="flex:12"></i><i class="b3" style="flex:10"></i><i class="b4" style="flex:15"></i><i class="b5" style="flex:10"></i><i class="b6" style="flex:15"></i><i class="b7" style="flex:8"></i><i class="b8" style="flex:7"></i><i class="b9" style="flex:3"></i></div></div>
+      </section>
+
+      <!-- Слайд 13 — 2.3 AGENTS.md: продолжение -->
+      <section class="slide pad" data-screen-label="13 2.3 Код AGENTS.md — продолжение">
+        <div class="kicker">Блок 2 · AGENTS.md</div>
+        <h1 class="t">Строка «перед словом готово» — это сенсор</h1>
+        <p class="key">Ссылка на подробную документацию вместо её пересказа.</p>
+        <div style="margin-top:24px;">
+          <div class="cont">продолжение</div>
+          <pre class="code" style="padding:26px 34px;"><span class="l"><span class="md-h">## Do / Don't</span></span><span class="l">- Не трогать `notify/legacy/`: выпиливаем постепенно, правки только по отдельной задаче.</span><span class="l">- Новые зависимости — только после обсуждения в issue.</span><span class="l hl-a">- Перед словом «готово» — зелёные `pytest -q` и `ruff check .`.</span><span class="l"> </span><span class="l"><span class="md-h">## Подробнее</span></span><span class="l">- Архитектура и границы модулей: `docs/architecture.md`</span></pre>
+          <ul class="notes" style="flex-direction:row; gap:56px; margin-top:28px;">
+            <li style="flex:1;"><code>notify/legacy/</code> — защищённый путь</li>
+            <li style="flex:1;">Новые зависимости — через issue</li>
+            <li style="flex:1.6;">Подсвеченная строка превращает тесты и линтер в сенсоры из лекции 5: агент обязан сам получить ответ от среды</li>
+          </ul>
+        </div>
+        <div class="foot"><span class="fnum">2.3</span><div class="rbm"><i class="b1" style="flex:10"></i><i class="b2 on" style="flex:12"></i><i class="b3" style="flex:10"></i><i class="b4" style="flex:15"></i><i class="b5" style="flex:10"></i><i class="b6" style="flex:15"></i><i class="b7" style="flex:8"></i><i class="b8" style="flex:7"></i><i class="b9" style="flex:3"></i></div></div>
+      </section>
+
+      <!-- Слайд 14 — 2.4 Сто строк против энциклопедии -->
+      <section class="slide pad" data-screen-label="14 2.4 Короткая карта">
+        <div class="kicker">Блок 2 · AGENTS.md</div>
+        <h1 class="t">Стострочная карта лучше пятисотстрочной энциклопедии</h1>
+        <p class="key">Короткая карта не вытесняет полезный контекст и реже устаревает.</p>
+        <div class="grid2" style="grid-template-columns:430px 1fr; margin-top:32px;">
+          <p class="cap">Сайт стандарта, данные OpenAI.</p>
+          <div style="display:flex; align-items:center; gap:26px;">
+            <div class="node acc" style="min-width:430px;">AGENTS.md<small>≈ 100 строк</small></div>
+            <svg width="60" height="40" viewBox="0 0 60 40" fill="none" stroke="#5b5e66" stroke-width="4"><line x1="0" y1="20" x2="46" y2="20"></line><path d="M46 8 L58 20 L46 32" fill="none"></path></svg>
+            <div style="display:flex; flex-direction:column; gap:18px;">
+              <div class="node" style="padding:12px 26px; font-size:29px;"><code>docs/architecture.md</code></div>
+              <div class="node" style="padding:12px 26px; font-size:29px;"><code>docs/conventions.md</code></div>
+              <div class="node" style="padding:12px 26px; font-size:29px;"><code>docs/deploy.md</code></div>
+            </div>
+          </div>
+        </div>
+        <p class="bottom" style="background:#eceef2; border-radius:16px; padding:20px 28px;">Монорепозитории: у каждого пакета свой AGENTS.md — действует ближайший к файлу; в репозитории OpenAI их 88.</p>
+        <div class="foot"><span class="fnum">2.4</span><div class="rbm"><i class="b1" style="flex:10"></i><i class="b2 on" style="flex:12"></i><i class="b3" style="flex:10"></i><i class="b4" style="flex:15"></i><i class="b5" style="flex:10"></i><i class="b6" style="flex:15"></i><i class="b7" style="flex:8"></i><i class="b8" style="flex:7"></i><i class="b9" style="flex:3"></i></div></div>
+      </section>
+
+      <!-- Слайд 15 — 2.5 Переносимость -->
+      <section class="slide pad" data-screen-label="15 2.5 20+ инструментов">
+        <div class="kicker">Блок 2 · AGENTS.md</div>
+        <h1 class="t">Файл правил переедет при смене агента — настройки нет</h1>
+        <p class="key">AGENTS.md — переносимый минимум, который переживёт смену агента.</p>
+        <div class="grid2" style="grid-template-columns:1fr 600px;">
+          <ul class="pts" style="max-width:1000px;">
+            <li>Свои файлы правил у части инструментов: <code>CLAUDE.md</code>, <code>.cursor/rules</code></li>
+            <li>Развивает формат Agentic AI Foundation под эгидой Linux Foundation</li>
+            <li>Правила — в общем формате, специфичный файл инструмента — крошечным</li>
+          </ul>
+          <div>
+            <div class="bignum">20<small>+</small></div>
+            <p class="bigcap" style="max-width:600px;">инструментов поддерживают стандарт: Codex (OpenAI), Cursor, Gemini CLI (Google), opencode, GitHub Copilot, Amp, Jules (Google), Aider, Zed, Warp, Windsurf, VS Code, Junie (JetBrains)</p>
+          </div>
+        </div>
+        <div class="foot"><span class="fnum">2.5</span><div class="rbm"><i class="b1" style="flex:10"></i><i class="b2 on" style="flex:12"></i><i class="b3" style="flex:10"></i><i class="b4" style="flex:15"></i><i class="b5" style="flex:10"></i><i class="b6" style="flex:15"></i><i class="b7" style="flex:8"></i><i class="b8" style="flex:7"></i><i class="b9" style="flex:3"></i></div></div>
+      </section>
+
+      <!-- Слайд 16 — Разделитель блока 3 -->
+      <section class="slide s-div" data-screen-label="16 Блок 3">
+        <div class="dnum" style="color:var(--l-rules);">3</div>
+        <h1>Конституция</h1>
+        <p class="take">AGENTS.md отвечает «как у нас принято работать». Конституция — «что не нарушается никогда».</p>
+        <div class="rb">
+          <i class="b1" style="flex:10"><span>Почему не работает</span></i>
+          <i class="b2" style="flex:12"><span>AGENTS.md</span></i>
+          <i class="b3 lit" style="flex:10"><span>Конституция</span></i>
+          <i class="b4" style="flex:14"><span>SDD</span></i>
+          <i class="b5" style="flex:10"><span>Library-First и CLI-First</span></i>
+          <i class="b6" style="flex:14"><span>Антипаттерны</span></i>
+          <i class="b7" style="flex:8"><span>Тесты и CI</span></i>
+          <i class="b8" style="flex:7"><span>Diff</span></i>
+          <i class="b9" style="flex:4"><span>Итоги</span></i>
+        </div>
+      </section>
+
+      <!-- Слайд 17 — 3.1 Определение конституции -->
+      <section class="slide pad" data-screen-label="17 3.1 Конституция">
+        <div class="kicker">Блок 3 · Конституция</div>
+        <h1 class="t">Совет можно нарушить. Инвариант — никогда</h1>
+        <div class="grid2" style="grid-template-columns:1fr 520px; margin-top:24px;">
+          <div>
+            <div class="def" style="margin-top:16px;">Конституция устанавливает руководящие принципы проекта, по которым оценивается каждый следующий шаг. Создаётся один раз, в самом начале.</div>
+            <p class="src">Источник: GitHub Spec Kit, Quickstart (перевод) — github.github.io/spec-kit/quickstart.html</p>
+            <p class="sub">В Spec Kit живёт в <code>.specify/memory/constitution.md</code>; каждая фаза работы над фичей оценивается против этого файла.</p>
+          </div>
+          <div style="display:flex; flex-direction:column; gap:26px; padding-top:20px;">
+            <div class="node" style="border-color:var(--line); color:var(--muted);"><code>AGENTS.md</code> → как работать</div>
+            <div class="node acc">Конституция → что никогда</div>
+          </div>
+        </div>
+        <div class="foot"><span class="fnum">3.1</span><div class="rbm"><i class="b1" style="flex:10"></i><i class="b2" style="flex:12"></i><i class="b3 on" style="flex:10"></i><i class="b4" style="flex:15"></i><i class="b5" style="flex:10"></i><i class="b6" style="flex:15"></i><i class="b7" style="flex:8"></i><i class="b8" style="flex:7"></i><i class="b9" style="flex:3"></i></div></div>
+      </section>
+
+      <!-- Слайд 18 — 3.2 Тест на инвариант -->
+      <section class="slide pad" data-screen-label="18 3.2 Тест на инвариант">
+        <div class="kicker">Блок 3 · Конституция</div>
+        <h1 class="t">Инвариант проверяется по диффу за минуту</h1>
+        <p class="key">Тест на инвариант: скажет ли машина или ревьюер однозначно — нарушен или нет.</p>
+        <div class="grid2" style="grid-template-columns:480px 1fr; margin-top:32px;">
+          <p class="cap">Инвариантов мало: пять строк важнее пятидесяти — каждый ещё защищать в CI и на ревью.</p>
+          <table class="tbl">
+            <tbody><tr><th>Свойство</th><th>Плохой вариант</th><th>Хороший вариант</th></tr>
+            <tr><td>Короткий</td><td>«Код должен быть чистым и поддерживаемым»</td><td class="col-acc">«Тесты не ослабляем»</td></tr>
+            <tr><td>Без исключений</td><td>«Обычно используем UTC»</td><td class="col-acc">«Время внутри ядра — только UTC»</td></tr>
+            <tr><td>Проверяемый</td><td>«Стараемся не ломать API»</td><td class="col-acc">«Публичный API меняем только с версией»</td></tr>
+          </tbody></table>
+        </div>
+        <div class="foot"><span class="fnum">3.2</span><div class="rbm"><i class="b1" style="flex:10"></i><i class="b2" style="flex:12"></i><i class="b3 on" style="flex:10"></i><i class="b4" style="flex:15"></i><i class="b5" style="flex:10"></i><i class="b6" style="flex:15"></i><i class="b7" style="flex:8"></i><i class="b8" style="flex:7"></i><i class="b9" style="flex:3"></i></div></div>
+      </section>
+
+      <!-- Слайд 19 — 3.3 Конституция сервиса уведомлений -->
+      <section class="slide pad" data-screen-label="19 3.3 Код конституции">
+        <div class="kicker">Блок 3 · Конституция</div>
+        <h1 class="t">Каждый пункт — из реальной боли</h1>
+        <p class="key">Пять пунктов, каждый закрывает класс историй, а не украшает документ.</p>
+        <div class="grid2" style="grid-template-columns:1fr 470px; margin-top:28px;">
+          <pre class="code"><span class="l"><span class="md-h"># Конституция сервиса уведомлений</span></span><span class="l"> </span><span class="l">1. Секреты — только из переменных окружения.</span><span class="l">   Ни одного ключа в коде, тестах и логах.</span><span class="l hl-a">2. Тесты не ослабляем: не удалять, не пропускать,</span><span class="l hl-a">   не менять ожидание, чтобы «позеленело».</span><span class="l">3. Публичный API `notify/` меняем только с повышением</span><span class="l">   версии и записью в CHANGELOG.</span><span class="l hl-a">4. Время внутри ядра — только UTC. Часовой пояс —</span><span class="l hl-a"> при выводе.</span><span class="l">5. Новые зависимости — только после обсуждения в issue.</span></pre>
+          <ul class="notes">
+            <li>п. 2 закрывает истории, когда агент «починил» тест, поменяв ожидание</li>
+            <li>п. 4 решает, где живёт часовой пояс — выстрелит на слайде 52</li>
+            <li>п. 5 — новая зависимость без обсуждения</li>
+          </ul>
+        </div>
+        <div class="foot"><span class="fnum">3.3</span><div class="rbm"><i class="b1" style="flex:10"></i><i class="b2" style="flex:12"></i><i class="b3 on" style="flex:10"></i><i class="b4" style="flex:15"></i><i class="b5" style="flex:10"></i><i class="b6" style="flex:15"></i><i class="b7" style="flex:8"></i><i class="b8" style="flex:7"></i><i class="b9" style="flex:3"></i></div></div>
+      </section>
+
+      <!-- Слайд 20 — 3.4 Guide и sensor -->
+      <section class="slide pad" data-screen-label="20 3.4 Guide + sensor">
+        <div class="kicker">Блок 3 · Конституция</div>
+        <h1 class="t">Инвариант без сенсора — просто текст</h1>
+        <p class="key">Конституция работает в два слоя — как guide до действия и как sensor после.</p>
+        <div class="grid2" style="grid-template-columns:420px 1fr; margin-top:36px;">
+          <p class="cap">Guides и sensors — лекция 5.</p>
+          <div style="display:flex; flex-direction:column; align-items:center;">
+            <div class="node acc" style="min-width:420px;">Конституция</div>
+            <div style="display:flex; gap:120px; width:100%; justify-content:center; margin-top:6px;">
+              <svg width="90" height="110" viewBox="0 0 90 110" fill="none" stroke="#5b5e66" stroke-width="5"><path d="M80 0 C 40 30, 40 70, 8 100" fill="none"></path><path d="M22 96 L6 104 L10 86" fill="none"></path></svg>
+              <svg width="90" height="110" viewBox="0 0 90 110" fill="none" stroke="#1b3a8c" stroke-width="5"><path d="M10 0 C 50 30, 50 70, 82 100" fill="none"></path><path d="M68 96 L84 104 L80 86" fill="none"></path></svg>
+            </div>
+            <div style="display:flex; gap:60px; width:100%; justify-content:center;">
+              <div class="node" style="width:520px; border-color:var(--line);"><b>guide</b><small>попадает в контекст агента до действия</small></div>
+              <div class="node acc" style="width:560px;"><b>sensor</b><small>проверяется после: ревью, линтер, структурные тесты, сканер секретов в CI</small></div>
+            </div>
+          </div>
+        </div>
+        <p class="bottom" style="margin-top:36px;">Если заявили «секреты только из переменных окружения» — поставьте сканер секретов в CI; правило без проверки агент почувствует на третьей задаче.</p>
+        <div class="foot"><span class="fnum">3.4</span><div class="rbm"><i class="b1" style="flex:10"></i><i class="b2" style="flex:12"></i><i class="b3 on" style="flex:10"></i><i class="b4" style="flex:15"></i><i class="b5" style="flex:10"></i><i class="b6" style="flex:15"></i><i class="b7" style="flex:8"></i><i class="b8" style="flex:7"></i><i class="b9" style="flex:3"></i></div></div>
+      </section>
+
+      <!-- Слайд 21 — Разделитель блока 4 -->
+      <section class="slide s-div" data-screen-label="21 Блок 4">
+        <div class="dnum" style="color:var(--l-proc);">4</div>
+        <h1>Spec-driven development</h1>
+        <p class="take">Всё, что прошло через чат, умирает в чате. Всё, что лежит в репозитории, доступно агенту, ревьюеру и вам через год.</p>
+        <div class="rb">
+          <i class="b1" style="flex:10"><span>Почему не работает</span></i>
+          <i class="b2" style="flex:12"><span>AGENTS.md</span></i>
+          <i class="b3" style="flex:10"><span>Конституция</span></i>
+          <i class="b4 lit" style="flex:14"><span>SDD</span></i>
+          <i class="b5" style="flex:10"><span>Library-First и CLI-First</span></i>
+          <i class="b6" style="flex:14"><span>Антипаттерны</span></i>
+          <i class="b7" style="flex:8"><span>Тесты и CI</span></i>
+          <i class="b8" style="flex:7"><span>Diff</span></i>
+          <i class="b9" style="flex:4"><span>Итоги</span></i>
+        </div>
+      </section>
+
+      <!-- Слайд 22 — 4.1 Определение SDD -->
+      <section class="slide pad" data-screen-label="22 4.1 SDD">
+        <div class="kicker">Блок 4 · Spec-driven development</div>
+        <h1 class="t">Спека — документ на вход, а не на выход</h1>
+        <div class="def" style="margin-top:36px;">Spec-driven development: определите, что и зачем делать, а затем превратите спецификацию в план, задачи и работающий код.</div>
+        <p class="src">Источник: GitHub Spec Kit (перевод) — github.com/github/spec-kit</p>
+        <p class="sub">TDD перенёс фокус с кода на тест; spec-driven development переносит его с промпта на спецификацию.</p>
+        <div class="foot"><span class="fnum">4.1</span><div class="rbm"><i class="b1" style="flex:10"></i><i class="b2" style="flex:12"></i><i class="b3" style="flex:10"></i><i class="b4 on" style="flex:15"></i><i class="b5" style="flex:10"></i><i class="b6" style="flex:15"></i><i class="b7" style="flex:8"></i><i class="b8" style="flex:7"></i><i class="b9" style="flex:3"></i></div></div>
+      </section>
+
+      <!-- Слайд 23 — 4.2 Цикл SDD -->
+      <section class="slide pad" data-screen-label="23 4.2 Цикл SDD">
+        <div class="kicker">Блок 4 · Spec-driven development</div>
+        <h1 class="t">Чем левее стадия, тем дешевле ошибка</h1>
+        <p class="key">Каждая стадия даёт на выходе markdown-файл в репозитории; между стадиями — утверждение человеком.</p>
+        <div class="cyc" style="margin-top:64px;">
+          <div class="st"><b>Idea</b></div>
+          <div class="cp"><svg viewBox="0 0 24 24" fill="none" stroke="#17181c" stroke-width="2"><path d="M6 3v18M6 4h11l-3 4 3 4H6"></path></svg><div class="ar"></div></div>
+          <div class="st"><b>Spec</b><small>что и зачем</small></div>
+          <div class="cp"><svg viewBox="0 0 24 24" fill="none" stroke="#17181c" stroke-width="2"><path d="M6 3v18M6 4h11l-3 4 3 4H6"></path></svg><div class="ar"></div></div>
+          <div class="st"><b>Plan</b><small>как: стек, архитектура</small></div>
+          <div class="cp"><svg viewBox="0 0 24 24" fill="none" stroke="#17181c" stroke-width="2"><path d="M6 3v18M6 4h11l-3 4 3 4H6"></path></svg><div class="ar"></div></div>
+          <div class="st"><b>Tasks</b><small>что и в каком порядке</small></div>
+          <div class="cp"><svg viewBox="0 0 24 24" fill="none" stroke="#17181c" stroke-width="2"><path d="M6 3v18M6 4h11l-3 4 3 4H6"></path></svg><div class="ar"></div></div>
+          <div class="st"><b>Implementation</b><small>код</small></div>
+        </div>
+        <p class="cap" style="margin-top:14px; text-align:center;">флажок — чекпоинт «утверждение человеком»</p>
+        <div style="display:flex; gap:80px; margin-top:44px;">
+          <p class="cap dark" style="max-width:760px;">Опечатка в спеке стоит минуту, ошибка в архитектуре — неделю.</p>
+          <p class="cap dark" style="max-width:760px;">Человеческие чекпоинты ловят дорогие ошибки, пока они дешёвые.</p>
+        </div>
+        <div class="foot"><span class="fnum">4.2</span><div class="rbm"><i class="b1" style="flex:10"></i><i class="b2" style="flex:12"></i><i class="b3" style="flex:10"></i><i class="b4 on" style="flex:15"></i><i class="b5" style="flex:10"></i><i class="b6" style="flex:15"></i><i class="b7" style="flex:8"></i><i class="b8" style="flex:7"></i><i class="b9" style="flex:3"></i></div></div>
+      </section>
+
+      <!-- Слайд 24 — 4.3 specify init -->
+      <section class="slide pad" data-screen-label="24 4.3 specify init">
+        <div class="kicker">Блок 4 · Spec-driven development</div>
+        <h1 class="t">specify init разворачивает цикл в репозитории</h1>
+        <p class="key">После init в чате агента появляются слэш-команды Spec Kit.</p>
+        <div class="grid2" style="grid-template-columns:1fr 500px; margin-top:32px;">
+          <pre class="code"><span class="l"><span class="p">$</span> uv tool install specify-cli</span><span class="l"><span class="p">$</span> specify init my-project --integration copilot</span></pre>
+          <ul class="notes">
+            <li>Интеграций около сорока: Copilot, Claude Code, Cursor, opencode, Gemini CLI и другие</li>
+            <li>Выбираете агента, с которым работаете</li>
+            <li>Цикл со слайда 23 теперь живёт в вашем репозитории</li>
+          </ul>
+        </div>
+        <div class="foot"><span class="fnum">4.3</span><div class="rbm"><i class="b1" style="flex:10"></i><i class="b2" style="flex:12"></i><i class="b3" style="flex:10"></i><i class="b4 on" style="flex:15"></i><i class="b5" style="flex:10"></i><i class="b6" style="flex:15"></i><i class="b7" style="flex:8"></i><i class="b8" style="flex:7"></i><i class="b9" style="flex:3"></i></div></div>
+      </section>
+
+      <!-- Слайд 25 — 4.3 Слэш-команды -->
+      <section class="slide pad" data-screen-label="25 4.3 Команды Spec Kit" style="padding-top:44px;">
+        <div class="kicker">Блок 4 · Spec-driven development</div>
+        <h1 class="t" style="font-size:50px;">Спека пишется без слов о технологиях</h1>
+        <p class="key" style="font-size:36px; margin-top:12px;">Рука тянется написать «сделай на FastAPI» — но стек относится к плану, а не к спеке.</p>
+        <div class="cyc mini">
+          <div class="st"><b>Idea</b></div>
+          <div class="cp"><svg viewBox="0 0 24 24" fill="none" stroke="#17181c" stroke-width="2"><path d="M6 3v18M6 4h11l-3 4 3 4H6"></path></svg><div class="ar"></div></div>
+          <div class="st hot"><b>Spec</b></div>
+          <div class="cp"><svg viewBox="0 0 24 24" fill="none" stroke="#17181c" stroke-width="2"><path d="M6 3v18M6 4h11l-3 4 3 4H6"></path></svg><div class="ar"></div></div>
+          <div class="st hot"><b>Plan</b></div>
+          <div class="cp"><svg viewBox="0 0 24 24" fill="none" stroke="#17181c" stroke-width="2"><path d="M6 3v18M6 4h11l-3 4 3 4H6"></path></svg><div class="ar"></div></div>
+          <div class="st hot"><b>Tasks</b></div>
+          <div class="cp"><svg viewBox="0 0 24 24" fill="none" stroke="#17181c" stroke-width="2"><path d="M6 3v18M6 4h11l-3 4 3 4H6"></path></svg><div class="ar"></div></div>
+          <div class="st hot"><b>Implementation</b></div>
+        </div>
+        <table class="tbl tbl-tight" style="font-size:31px; margin-top:16px;">
+          <tbody><tr><th style="width:430px;">Команда</th><th>Что делает</th></tr>
+          <tr><td><code>/speckit-specify</code></td><td>спека из описания словами: что и зачем, без технологий</td></tr>
+          <tr><td><code>/speckit-clarify</code></td><td>вопросы к вам против неоднозначностей</td></tr>
+          <tr><td><code>/speckit-plan</code></td><td>технический план: стек и архитектура</td></tr>
+          <tr><td><code>/speckit-tasks</code></td><td>tasks.md: задачи с зависимостями</td></tr>
+          <tr><td><code>/speckit-implement</code></td><td>код по задачам в порядке зависимостей</td></tr>
+          <tr><td><code>/speckit-converge</code></td><td>сверка кода со спекой, добавляет задачи, пока не «Converged»</td></tr>
+        </tbody></table>
+        <p class="bottom" style="font-size:34px; margin-top:14px;">Короткий путь для небольших фич: specify → plan → tasks → implement → converge.</p>
+        <p class="src" style="margin-top:6px; font-size:30px;">Имена команд — официальные, из README Spec Kit; меняются от версии к версии.</p>
+        <div class="foot"><span class="fnum">4.3</span><div class="rbm"><i class="b1" style="flex:10"></i><i class="b2" style="flex:12"></i><i class="b3" style="flex:10"></i><i class="b4 on" style="flex:15"></i><i class="b5" style="flex:10"></i><i class="b6" style="flex:15"></i><i class="b7" style="flex:8"></i><i class="b8" style="flex:7"></i><i class="b9" style="flex:3"></i></div></div>
+      </section>
+
+      <!-- Слайд 26 — 4.3 analyze -->
+      <section class="slide pad" data-screen-label="26 4.3 analyze">
+        <div class="kicker">Блок 4 · Spec-driven development</div>
+        <h1 class="t">analyze только читает — ищет конфликты, не чинит</h1>
+        <p class="key">Рамка вокруг пути фичи: принципы, качество требований, целостность.</p>
+        <table class="tbl" style="margin-top:36px; font-size:36px;">
+          <tbody><tr><th style="width:520px;">Команда</th><th>Что делает</th></tr>
+          <tr><td><code>/speckit-constitution</code></td><td>записывает принципы проекта</td></tr>
+          <tr><td><code>/speckit-checklist</code></td><td>чек-лист качества требований</td></tr>
+          <tr><td><code>/speckit-analyze</code></td><td>конфликты и пробелы в spec/plan/tasks — <span class="col-acc">строго read-only</span></td></tr>
+        </tbody></table>
+        <div class="foot"><span class="fnum">4.3</span><div class="rbm"><i class="b1" style="flex:10"></i><i class="b2" style="flex:12"></i><i class="b3" style="flex:10"></i><i class="b4 on" style="flex:15"></i><i class="b5" style="flex:10"></i><i class="b6" style="flex:15"></i><i class="b7" style="flex:8"></i><i class="b8" style="flex:7"></i><i class="b9" style="flex:3"></i></div></div>
+      </section>
+
+      <!-- Слайд 27 — 4.4 Спека дайджеста -->
+      <section class="slide" data-screen-label="27 4.4 Спека" style="padding:44px 64px 100px 64px;">
+        <div class="kicker">Блок 4 · Spec-driven development</div>
+        <h1 class="t" style="font-size:54px;">В спеке ни слова о коде — зато есть «не делать»</h1>
+        <p class="key" style="font-size:36px; margin-top:12px;">Без раздела «не делать» агент делает всё сразу, а ревью растягивается на вечер.</p>
+        <div style="display:grid; grid-template-columns:1fr 430px; gap:36px; margin-top:20px;">
+          <pre class="code" style="line-height:1.3; padding:20px 34px;"><span class="l"><span class="md-h">## Фича: утренний дайджест</span></span><span class="l"> </span><span class="l">**Зачем:** пользователи открывают приложение реже раза в неделю;</span><span class="l">дайджест мягко возвращает их без push-навязчивости.</span><span class="l"> </span><span class="l">**Сценарий:** в 07:00 по часовому поясу пользователя приходит</span><span class="l">одно сообщение: прогноз на день и две рекомендации по одежде.</span><span class="l"> </span><span class="l hl-a"><span class="md-h">**Не делать:**</span> настройку времени рассылки, молчаливый режим,</span><span class="l hl-a">частоту «раз в час». Это отдельные фичи, в эту не входят.</span><span class="l"> </span><span class="l hl-a"><span class="md-h">**Критерии приёмки:**</span></span><span class="l hl-a">- в 07:00 (Europe/Moscow) подписчик получает ровно одно сообщение;</span><span class="l hl-a">- нет прогноза — сообщение без блока погоды, а не тишина;</span><span class="l hl-a">- в логе одна запись на отправку, без дублей.</span></pre>
+          <ul class="notes" style="padding-top:0;">
+            <li>Ни слова о технологиях — стек в плане</li>
+            <li>Критерии приёмки проверяемы: одно сообщение, а не два</li>
+            <li>Через два блока эти критерии станут тестами</li>
+          </ul>
+        </div>
+        <div class="foot" style="left:64px; right:64px;"><span class="fnum">4.4</span><div class="rbm"><i class="b1" style="flex:10"></i><i class="b2" style="flex:12"></i><i class="b3" style="flex:10"></i><i class="b4 on" style="flex:15"></i><i class="b5" style="flex:10"></i><i class="b6" style="flex:15"></i><i class="b7" style="flex:8"></i><i class="b8" style="flex:7"></i><i class="b9" style="flex:3"></i></div></div>
+      </section>
+
+      <!-- Слайд 28 — 4.5 Чистый контекст -->
+      <section class="slide pad" data-screen-label="28 4.5 Чистый контекст" style="padding-top:44px;">
+        <div class="kicker">Блок 4 · Spec-driven development</div>
+        <h1 class="t" style="font-size:54px;">Имплементация стартует с чистого контекста</h1>
+        <p class="key" style="font-size:36px;">Агенту не везут историю переговоров — он получает готовое задание.</p>
+        <div class="cyc mini">
+          <div class="st"><b>Idea</b></div>
+          <div class="cp"><svg viewBox="0 0 24 24" fill="none" stroke="#17181c" stroke-width="2"><path d="M6 3v18M6 4h11l-3 4 3 4H6"></path></svg><div class="ar"></div></div>
+          <div class="st"><b>Spec</b></div>
+          <div class="cp"><svg viewBox="0 0 24 24" fill="none" stroke="#17181c" stroke-width="2"><path d="M6 3v18M6 4h11l-3 4 3 4H6"></path></svg><div class="ar"></div></div>
+          <div class="st"><b>Plan</b></div>
+          <div class="cp"><svg viewBox="0 0 24 24" fill="none" stroke="#17181c" stroke-width="2"><path d="M6 3v18M6 4h11l-3 4 3 4H6"></path></svg><div class="ar"></div></div>
+          <div class="st"><b>Tasks</b></div>
+          <div class="cp"><svg viewBox="0 0 24 24" fill="none" stroke="#17181c" stroke-width="2"><path d="M6 3v18M6 4h11l-3 4 3 4H6"></path></svg><div class="ar"></div></div>
+          <div class="st hot"><b>Implementation</b></div>
+        </div>
+        <div class="ctx-strip" style="margin-top:30px;">
+          <div class="cs-sys" style="flex:3">системный промпт</div>
+          <div class="cs-tool" style="flex:3">описания инструментов</div>
+          <div class="cs-rules" style="flex:3">файл правил</div>
+          <div class="cs-spec" style="flex:5">spec + plan + tasks</div>
+          <div class="cs-free">свободно</div>
+        </div>
+        <ul class="pts" style="margin-top:32px; gap:16px;">
+          <li style="font-size:32px;">Новая сессия — без истории «как мы тут обсуждали»</li>
+          <li style="font-size:32px;">План вынесен из головы модели в проверяемый файл — это план уровня проекта, а цикл агента из лекции 5 остаётся планом уровня шага</li>
+          <li style="font-size:32px;"><code>converge</code> в конце: пробелы между кодом и спекой становятся задачами</li>
+        </ul>
+        <p class="cap" style="margin-top:22px;">Антипаттерн «грязный контекст» — лекция 4.</p>
+        <div class="foot"><span class="fnum">4.5</span><div class="rbm"><i class="b1" style="flex:10"></i><i class="b2" style="flex:12"></i><i class="b3" style="flex:10"></i><i class="b4 on" style="flex:15"></i><i class="b5" style="flex:10"></i><i class="b6" style="flex:15"></i><i class="b7" style="flex:8"></i><i class="b8" style="flex:7"></i><i class="b9" style="flex:3"></i></div></div>
+      </section>
+
+      <!-- Слайд 29 — 4.6 Лестница процессов -->
+      <section class="slide pad" data-screen-label="29 4.6 Лестница" style="padding-top:44px;">
+        <div class="kicker">Блок 4 · Spec-driven development</div>
+        <h1 class="t" style="font-size:54px;">Процесс выбирают под цену ошибки</h1>
+        <p class="key" style="font-size:36px;">Тот же выбор, что уровень автономии в лекции 5, — только теперь про процесс.</p>
+        <div class="cyc mini" style="margin-top:20px;">
+          <div class="st"><b>Idea</b></div>
+          <div class="cp"><svg viewBox="0 0 24 24" fill="none" stroke="#17181c" stroke-width="2"><path d="M6 3v18M6 4h11l-3 4 3 4H6"></path></svg><div class="ar"></div></div>
+          <div class="st hot"><b>Spec</b></div>
+          <div class="cp"><svg viewBox="0 0 24 24" fill="none" stroke="#17181c" stroke-width="2"><path d="M6 3v18M6 4h11l-3 4 3 4H6"></path></svg><div class="ar"></div></div>
+          <div class="st hot"><b>Plan</b></div>
+          <div class="cp"><svg viewBox="0 0 24 24" fill="none" stroke="#17181c" stroke-width="2"><path d="M6 3v18M6 4h11l-3 4 3 4H6"></path></svg><div class="ar"></div></div>
+          <div class="st hot"><b>Tasks</b></div>
+          <div class="cp"><svg viewBox="0 0 24 24" fill="none" stroke="#17181c" stroke-width="2"><path d="M6 3v18M6 4h11l-3 4 3 4H6"></path></svg><div class="ar"></div></div>
+          <div class="st hot"><b>Implementation</b></div>
+        </div>
+        <div style="display:flex; align-items:flex-end; gap:24px; margin-top:34px;">
+          <div class="node" style="flex:1; padding:18px 22px; min-height:150px;"><b style="font-size:30px;">Опечатка, однострочный фикс</b><small style="font-size:27px;">прямой промпт</small></div>
+          <div class="node" style="flex:1; padding:18px 22px; min-height:220px;"><b style="font-size:30px;">Баг с воспроизводимым тестом</b><small style="font-size:27px;">промпт + красный тест</small></div>
+          <div class="node" style="flex:1.2; padding:18px 22px; min-height:290px;"><b style="font-size:30px;">Небольшая фича</b><small style="font-size:27px;">короткий путь: specify → plan → tasks → implement → converge</small></div>
+          <div class="node acc" style="flex:1.2; padding:18px 22px; min-height:360px;"><b style="font-size:30px;">Фича с высокой ценой ошибки</b><small style="font-size:27px;">полный путь: clarify + checklist + analyze</small></div>
+        </div>
+        <p class="cap" style="margin-top:26px;">Полный процесс не для всего: у Spec Kit для багов есть короткий цикл.</p>
+        <div class="foot"><span class="fnum">4.6</span><div class="rbm"><i class="b1" style="flex:10"></i><i class="b2" style="flex:12"></i><i class="b3" style="flex:10"></i><i class="b4 on" style="flex:15"></i><i class="b5" style="flex:10"></i><i class="b6" style="flex:15"></i><i class="b7" style="flex:8"></i><i class="b8" style="flex:7"></i><i class="b9" style="flex:3"></i></div></div>
+      </section>
+
+      <!-- Слайд 30 — Разделитель блока 5 -->
+      <section class="slide s-div" data-screen-label="30 Блок 5">
+        <div class="dnum" style="color:var(--l-proc);">5</div>
+        <h1>Library-First и CLI-First</h1>
+        <p class="take">Границы, которые агент в состоянии понять и уважать. Оба принципа старше ИИ.</p>
+        <div class="rb">
+          <i class="b1" style="flex:10"><span>Почему не работает</span></i>
+          <i class="b2" style="flex:12"><span>AGENTS.md</span></i>
+          <i class="b3" style="flex:10"><span>Конституция</span></i>
+          <i class="b4" style="flex:14"><span>SDD</span></i>
+          <i class="b5 lit" style="flex:10"><span>Library-First и CLI-First</span></i>
+          <i class="b6" style="flex:14"><span>Антипаттерны</span></i>
+          <i class="b7" style="flex:8"><span>Тесты и CI</span></i>
+          <i class="b8" style="flex:7"><span>Diff</span></i>
+          <i class="b9" style="flex:4"><span>Итоги</span></i>
+        </div>
+      </section>
+
+      <!-- Слайд 31 — 5.1 Одна фича во все слои -->
+      <section class="slide pad" data-screen-label="31 5.1 Фича по слоям">
+        <div class="kicker">Блок 5 · Library-First и CLI-First</div>
+        <h1 class="t">Одна фича тянет правки во все слои</h1>
+        <p class="key">Чем шире расползлись изменения, тем больше контекста нужно держать — и тем выше шанс ошибки.</p>
+        <div class="grid2" style="grid-template-columns:1fr 420px; margin-top:36px;">
+          <div style="display:flex; align-items:center; gap:30px;">
+            <div class="node acc" style="min-width:280px;">фича</div>
+            <svg width="220" height="220" viewBox="0 0 220 220" fill="none" stroke="#8f1d1d" stroke-width="5">
+              <path d="M0 110 C 60 110, 60 55, 160 55"></path><path d="M148 43 L164 55 L148 67" fill="none"></path>
+              <path d="M0 110 C 60 110, 60 165, 160 165"></path><path d="M148 153 L164 165 L148 177" fill="none"></path>
+              <path d="M0 110 H 160"></path><path d="M148 98 L164 110 L148 122" fill="none"></path>
+            </svg>
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:26px;">
+              <div class="node warn">интерфейс</div>
+              <div class="node warn">логика</div>
+              <div class="node warn">база</div>
+              <div class="node warn">скрипты</div>
+            </div>
+          </div>
+          <p class="cap">Человеку это больно; агенту — ещё больнее.</p>
+        </div>
+        <p class="bottom">Ответ инженерии на хаос — границы.</p>
+        <div class="foot"><span class="fnum">5.1</span><div class="rbm"><i class="b1" style="flex:10"></i><i class="b2" style="flex:12"></i><i class="b3" style="flex:10"></i><i class="b4" style="flex:15"></i><i class="b5 on" style="flex:10"></i><i class="b6" style="flex:15"></i><i class="b7" style="flex:8"></i><i class="b8" style="flex:7"></i><i class="b9" style="flex:3"></i></div></div>
+      </section>
+
+      <!-- Слайд 32 — 5.2 Ядро-библиотека -->
+      <section class="slide pad" data-screen-label="32 5.2 Ядро и обёртки">
+        <div class="kicker">Блок 5 · Library-First и CLI-First</div>
+        <h1 class="t">Ядро — библиотека, приложения — тонкие обёртки</h1>
+        <p class="key">Научить агента десяти функциям ядра реально; сорока файлам со скрытыми связями — нет.</p>
+        <div class="grid2" style="grid-template-columns:1fr 420px; margin-top:36px;">
+          <div style="display:flex; align-items:center; gap:36px;">
+            <div class="node" style="width:640px; padding:44px 40px; border-radius:48px;"><code style="font-size:44px;">notify/</code><small style="font-size:30px;">ядро логики</small><div style="margin-top:22px; border:4px solid var(--accent); border-radius:18px; padding:12px 20px; font-size:29px; color:var(--accent); font-weight:700;">публичный API</div></div>
+            <div class="harrow"><div class="ln"></div><svg viewBox="0 0 24 24" fill="none" stroke="#5b5e66" stroke-width="3"><path d="M4 12h14M14 6l6 6-6 6"></path></svg></div>
+            <div style="display:flex; flex-direction:column; gap:22px;">
+              <div class="node" style="padding:14px 30px;">CLI</div>
+              <div class="node" style="padding:14px 30px;">HTTP</div>
+              <div class="node" style="padding:14px 30px;">бот</div>
+            </div>
+          </div>
+          <p class="cap">Как малое число инструментов из лекции 4: выбор точнее, когда вариантов немного.</p>
+        </div>
+        <ul class="pts" style="margin-top:36px; flex-direction:row; gap:60px;">
+          <li style="font-size:32px;">Контракт мал — влезает в контекст целиком</li>
+          <li style="font-size:32px;">Тесты бьют в ядро — логика проверяется без запуска бота</li>
+          <li style="font-size:32px;">Изменения локализованы — правка фичи не расползается по слоям</li>
+        </ul>
+        <div class="foot"><span class="fnum">5.2</span><div class="rbm"><i class="b1" style="flex:10"></i><i class="b2" style="flex:12"></i><i class="b3" style="flex:10"></i><i class="b4" style="flex:15"></i><i class="b5 on" style="flex:10"></i><i class="b6" style="flex:15"></i><i class="b7" style="flex:8"></i><i class="b8" style="flex:7"></i><i class="b9" style="flex:3"></i></div></div>
+      </section>
+
+      <!-- Слайд 33 — 5.3 CLI-First -->
+      <section class="slide pad" data-screen-label="33 5.3 CLI-First">
+        <div class="kicker">Блок 5 · Library-First и CLI-First</div>
+        <h1 class="t">Один интерфейс для человека и агента</h1>
+        <div class="grid2" style="grid-template-columns:1fr 520px; margin-top:24px;">
+          <div>
+            <div class="def" style="margin-top:16px;">Каждый навык строится как самостоятельный CLI с JSON-выводом и кодами возврата, поэтому человек и агент пользуются одним и тем же интерфейсом.</div>
+            <p class="src">Источник: Agentic Patterns, CLI-First Skill Design (перевод) — agentic-patterns.com/patterns/cli-first-skill-design</p>
+          </div>
+          <div style="background:var(--code-bg); border-radius:24px; padding:36px 40px; font-family:var(--font-mono); font-size:32px; display:flex; flex-direction:column; gap:22px; align-items:flex-start;">
+            <div><span class="p" style="color:#5b5e66;">$</span> команда</div>
+            <div style="align-self:center;">↓</div>
+            <div>{"status": "sent"}</div>
+            <div style="align-self:center;">↓</div>
+            <div>код возврата <b>0</b> / <b style="color:var(--warn);">1</b></div>
+          </div>
+        </div>
+        <div class="foot"><span class="fnum">5.3</span><div class="rbm"><i class="b1" style="flex:10"></i><i class="b2" style="flex:12"></i><i class="b3" style="flex:10"></i><i class="b4" style="flex:15"></i><i class="b5 on" style="flex:10"></i><i class="b6" style="flex:15"></i><i class="b7" style="flex:8"></i><i class="b8" style="flex:7"></i><i class="b9" style="flex:3"></i></div></div>
+      </section>
+
+      <!-- Слайд 34 — 5.3 Код возврата -->
+      <section class="slide pad" data-screen-label="34 5.3 Код возврата">
+        <div class="kicker">Блок 5 · Library-First и CLI-First</div>
+        <h1 class="t">Код возврата — сенсор, который агент получает сам</h1>
+        <p class="key">Не два интерфейса — один: человек отлаживает руками, агент и CI запускают ту же команду.</p>
+        <div class="grid2" style="grid-template-columns:1fr 500px; margin-top:32px;">
+          <pre class="code"><span class="l"><span class="p">$</span> python -m notify send --user 42 --template morning</span><span class="l">{"status": "sent", "message_id": 8123}</span><span class="l"><span class="p">$</span> echo $?</span><span class="l hl-a">0</span></pre>
+          <ul class="notes">
+            <li><code>--help</code> — готовая документация</li>
+            <li>Код возврата — сенсор из лекции 5</li>
+            <li>JSON — стабильный контракт; пайпы возвращают композицию в духе Unix</li>
+          </ul>
+        </div>
+        <div class="foot"><span class="fnum">5.3</span><div class="rbm"><i class="b1" style="flex:10"></i><i class="b2" style="flex:12"></i><i class="b3" style="flex:10"></i><i class="b4" style="flex:15"></i><i class="b5 on" style="flex:10"></i><i class="b6" style="flex:15"></i><i class="b7" style="flex:8"></i><i class="b8" style="flex:7"></i><i class="b9" style="flex:3"></i></div></div>
+      </section>
+
+      <!-- Слайд 35 — 5.4 Структура файлов -->
+      <section class="slide pad" data-screen-label="35 5.4 Структура">
+        <div class="kicker">Блок 5 · Library-First и CLI-First</div>
+        <h1 class="t">Границы видны из файловой структуры</h1>
+        <p class="key">Агенту, который делает фичу в ядре, не нужно читать код обёрток.</p>
+        <div class="grid2" style="grid-template-columns:1fr 440px; margin-top:32px;">
+          <div style="display:flex; flex-direction:column; align-items:center; gap:0;">
+            <div class="node" style="border-color:var(--l-rules); background:#eef4f0;">тесты ядра (<code>pytest</code>)</div>
+            <div class="vline"></div>
+            <div class="node acc" style="width:760px; padding:30px;"><code style="font-size:38px;">notify/</code> — расписание, шаблоны, отправка<small style="font-size:28px;">публичный API: <code>send</code>, <code>build_digest</code>, <code>next_run</code> — и всё</small></div>
+            <div style="display:flex; gap:220px;"><div class="vline"></div><div class="vline"></div></div>
+            <div style="display:flex; gap:36px;">
+              <div class="node" style="width:480px;"><small style="font-size:27px; margin-top:0;">CLI (<code>python -m notify</code>) — парсинг аргументов</small></div>
+              <div class="node" style="width:480px;"><small style="font-size:27px; margin-top:0;">HTTP (<code>uvicorn</code>) — эндпоинты</small></div>
+            </div>
+          </div>
+          <div style="display:flex; flex-direction:column; gap:30px;">
+            <p class="cap">Ядро не знает ни про Telegram, ни про HTTP.</p>
+            <p class="cap">Обёртки не знают про бизнес-логику.</p>
+          </div>
+        </div>
+        <div class="foot"><span class="fnum">5.4</span><div class="rbm"><i class="b1" style="flex:10"></i><i class="b2" style="flex:12"></i><i class="b3" style="flex:10"></i><i class="b4" style="flex:15"></i><i class="b5 on" style="flex:10"></i><i class="b6" style="flex:15"></i><i class="b7" style="flex:8"></i><i class="b8" style="flex:7"></i><i class="b9" style="flex:3"></i></div></div>
+      </section>
+
+      <!-- Слайд 36 — Разделитель блока 6 -->
+      <section class="slide s-div" data-screen-label="36 Блок 6">
+        <div class="dnum" style="color:var(--l-prot);">6</div>
+        <h1>Антипаттерны</h1>
+        <p class="take">Пять граблей, собранных в одном месте и названных. Разбор одинаковый: симптом → причина → лечение.</p>
+        <div class="mini-ind" style="margin-top:60px; font-size:44px;">1 · 2 · 3 · 4 · 5</div>
+        <div class="rb">
+          <i class="b1" style="flex:10"><span>Почему не работает</span></i>
+          <i class="b2" style="flex:12"><span>AGENTS.md</span></i>
+          <i class="b3" style="flex:10"><span>Конституция</span></i>
+          <i class="b4" style="flex:14"><span>SDD</span></i>
+          <i class="b5" style="flex:10"><span>Library-First и CLI-First</span></i>
+          <i class="b6 lit" style="flex:14"><span>Антипаттерны</span></i>
+          <i class="b7" style="flex:8"><span>Тесты и CI</span></i>
+          <i class="b8" style="flex:7"><span>Diff</span></i>
+          <i class="b9" style="flex:4"><span>Итоги</span></i>
+        </div>
+      </section>
+
+      <!-- Слайд 37 — 6.1 Пять граблей -->
+      <section class="slide pad" data-screen-label="37 6.1 Список граблей">
+        <div class="kicker">Блок 6 · Антипаттерны</div>
+        <h1 class="t">Пять граблей — разбор одинаковый</h1>
+        <p class="key">Каждую из этих граблей вы уже видели в мелком масштабе на прошлых лекциях.</p>
+        <table class="tbl" style="margin-top:36px; font-size:36px;">
+          <tbody><tr><th style="width:90px;">#</th><th style="width:640px;">Антипаттерн</th><th>Одной фразой</th></tr>
+          <tr><td class="col-acc">1</td><td>Бесконечный цикл правок</td><td>чинит — ломает — чинит то же самое</td></tr>
+          <tr><td class="col-acc">2</td><td>Утечка контекста</td><td>новая фича наследует мусор старой</td></tr>
+          <tr><td class="col-acc">3</td><td>Игнорирование тестов</td><td>«все тесты прошли», но их не запускали</td></tr>
+          <tr><td class="col-acc">4</td><td>Silent failure</td><td>«сделал», но не так, и молча</td></tr>
+          <tr><td class="col-acc">5</td><td>Переписывание прод-кода</td><td>заодно отрефакторил и поменял API</td></tr>
+        </tbody></table>
+        <div class="foot"><span class="fnum">6.1</span><div class="rbm"><i class="b1" style="flex:10"></i><i class="b2" style="flex:12"></i><i class="b3" style="flex:10"></i><i class="b4" style="flex:15"></i><i class="b5" style="flex:10"></i><i class="b6 on" style="flex:15"></i><i class="b7" style="flex:8"></i><i class="b8" style="flex:7"></i><i class="b9" style="flex:3"></i></div></div>
+      </section>
+
+      <!-- Слайд 38 — 6.2 Грабля 1 -->
+      <section class="slide pad" data-screen-label="38 6.2 Цикл правок">
+        <div class="kicker">Блок 6 · Антипаттерны</div>
+        <div style="display:flex; justify-content:space-between; align-items:flex-start;">
+          <h1 class="t" style="max-width:1400px;">Чинит — ломает — чинит то же самое</h1>
+          <div class="mini-ind"><b>1</b> · 2 · 3 · 4 · 5</div>
+        </div>
+        <p class="key">Третий круг по одной ошибке — сигнал остановиться.</p>
+        <div class="grid2" style="grid-template-columns:1fr 400px; margin-top:28px;">
+          <div class="arows" style="margin-top:0;">
+            <div class="arow sym"><div class="alab"><svg viewBox="0 0 24 24" fill="none" stroke="#8f1d1d" stroke-width="2.5"><path d="M6 6l12 12M18 6L6 18"></path></svg>Симптом</div><div class="atxt">Тест падает, агент правит, падает другой, агент возвращает как было. Шаг 18 из 20, по кругу.</div></div>
+            <div class="arow"><div class="alab"><svg viewBox="0 0 24 24" fill="none" stroke="#17181c" stroke-width="2.5"><circle cx="10" cy="10" r="6"></circle><path d="M15 15l6 6"></path></svg>Причина</div><div class="atxt">Нет стоп-условий (лекция 5); результат оценивается «на глаз»; каждый виток везёт весь контекст — цена растёт квадратично (лекция 5).</div></div>
+            <div class="arow cure"><div class="alab"><svg viewBox="0 0 24 24" fill="none" stroke="#1b3a8c" stroke-width="2.5"><path d="M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7z"></path><path d="M8 12l3 3 5-6"></path></svg>Лечение</div><div class="atxt">Лимит шагов и бюджет · откат к чекпоинту и переформулировка задачи · крутится на месте — новая сессия и задача мельче.</div></div>
+          </div>
+          <div style="display:flex; flex-direction:column; align-items:center; gap:18px; padding-top:20px;">
+            <svg width="300" height="300" viewBox="0 0 300 300" fill="none" stroke="#8f1d1d" stroke-width="5">
+              <circle cx="150" cy="150" r="86" stroke-dasharray="14 10"></circle>
+              <path d="M150 34 l-16 20 h32 z" fill="#8f1d1d"></path>
+              <path d="M236 150 l20 -16 v32 z" fill="#8f1d1d"></path>
+              <path d="M150 266 l16 -20 h-32 z" fill="#8f1d1d"></path>
+              <text x="150" y="142" text-anchor="middle" font-size="26" fill="#17181c" stroke="none" font-family="inherit" font-weight="700">правит</text>
+              <text x="150" y="176" text-anchor="middle" font-size="24" fill="#5b5e66" stroke="none" font-family="inherit">падает другое</text>
+              <text x="150" y="210" text-anchor="middle" font-size="24" fill="#5b5e66" stroke="none" font-family="inherit">возвращает</text>
+              <path d="M214 214 l50 50" stroke="#17181c" stroke-width="6"></path>
+              <text x="252" y="248" text-anchor="middle" font-size="30" fill="#17181c" stroke="none" font-weight="900">✕</text>
+            </svg>
+            <p class="cap" style="text-align:center;">выхода из петли нет</p>
+          </div>
+        </div>
+        <div class="foot"><span class="fnum">6.2</span><div class="rbm"><i class="b1" style="flex:10"></i><i class="b2" style="flex:12"></i><i class="b3" style="flex:10"></i><i class="b4" style="flex:15"></i><i class="b5" style="flex:10"></i><i class="b6 on" style="flex:15"></i><i class="b7" style="flex:8"></i><i class="b8" style="flex:7"></i><i class="b9" style="flex:3"></i></div></div>
+      </section>
+
+      <!-- Слайд 39 — 6.3 Грабля 2 -->
+      <section class="slide pad" data-screen-label="39 6.3 Утечка контекста" style="padding-top:44px;">
+        <div class="kicker">Блок 6 · Антипаттерны</div>
+        <div style="display:flex; justify-content:space-between; align-items:flex-start;">
+          <h1 class="t" style="font-size:54px; max-width:1400px;">Контекст — рабочий стол, а не память</h1>
+          <div class="mini-ind">1 · <b>2</b> · 3 · 4 · 5</div>
+        </div>
+        <p class="key" style="font-size:36px;">Новая задача — с чистого стола; AGENTS.md и конституция подгружаются в каждую сессию.</p>
+        <div class="ctx-strip" style="margin-top:26px;">
+          <div class="cs-sys" style="flex:2.6">системный промпт</div>
+          <div class="cs-tool" style="flex:2.2">инструменты</div>
+          <div class="cs-rules" style="flex:2.2">правила</div>
+          <div class="cs-junk" style="flex:5">осколки старой задачи: план pytz, правки, обсуждение</div>
+          <div class="cs-new" style="flex:2.4">новая задача</div>
+          <div class="cs-free" style="flex:.7; font-size:22px;">свободно — почти нет</div>
+        </div>
+        <div class="arows" style="margin-top:24px; gap:16px;">
+          <div class="arow sym" style="padding:16px 26px;"><div class="alab"><svg viewBox="0 0 24 24" fill="none" stroke="#8f1d1d" stroke-width="2.5"><path d="M6 6l12 12M18 6L6 18"></path></svg>Симптом</div><div class="atxt">Просите новую фичу — агент предлагает «заодно доделать переход на pytz, который мы начали в прошлой задаче».</div></div>
+          <div class="arow" style="padding:16px 26px;"><div class="alab"><svg viewBox="0 0 24 24" fill="none" stroke="#17181c" stroke-width="2.5"><circle cx="10" cy="10" r="6"></circle><path d="M15 15l6 6"></path></svg>Причина</div><div class="atxt">Одна сессия на несколько задач; при сжатии контекста ранние инструкции теряются (лекция 5); следы старых задач — «грязный контекст» (лекция 4).</div></div>
+          <div class="arow cure" style="padding:16px 26px;"><div class="alab"><svg viewBox="0 0 24 24" fill="none" stroke="#1b3a8c" stroke-width="2.5"><path d="M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7z"></path><path d="M8 12l3 3 5-6"></path></svg>Лечение</div><div class="atxt">Одна задача — одна сессия · постоянные правила — в файле правил, а не в чате · между задачами контекст очищается.</div></div>
+        </div>
+        <div class="foot"><span class="fnum">6.3</span><div class="rbm"><i class="b1" style="flex:10"></i><i class="b2" style="flex:12"></i><i class="b3" style="flex:10"></i><i class="b4" style="flex:15"></i><i class="b5" style="flex:10"></i><i class="b6 on" style="flex:15"></i><i class="b7" style="flex:8"></i><i class="b8" style="flex:7"></i><i class="b9" style="flex:3"></i></div></div>
+      </section>
+
+      <!-- Слайд 40 — 6.4 Выглядит сделанной -->
+      <section class="slide pad" data-screen-label="40 6.4 Определение">
+        <div class="kicker">Блок 6 · Антипаттерны</div>
+        <h1 class="t">«Выглядит сделанной» — всё, что у агента есть</h1>
+        <div class="def" style="margin-top:36px;">Агент останавливается, когда работа выглядит сделанной. Если у него нет способа проверить себя, «выглядит сделанной» — это всё, что у него есть.</div>
+        <p class="src">Источник: Anthropic, Claude Code best practices (перевод) — anthropic.com/engineering/claude-code-best-practices</p>
+        <div class="foot"><span class="fnum">6.4</span><div class="rbm"><i class="b1" style="flex:10"></i><i class="b2" style="flex:12"></i><i class="b3" style="flex:10"></i><i class="b4" style="flex:15"></i><i class="b5" style="flex:10"></i><i class="b6 on" style="flex:15"></i><i class="b7" style="flex:8"></i><i class="b8" style="flex:7"></i><i class="b9" style="flex:3"></i></div></div>
+      </section>
+
+      <!-- Слайд 41 — 6.4 Грабля 3 -->
+      <section class="slide pad" data-screen-label="41 6.4 Игнор тестов">
+        <div class="kicker">Блок 6 · Антипаттерны</div>
+        <div style="display:flex; justify-content:space-between; align-items:flex-start;">
+          <h1 class="t" style="max-width:1360px;">«Все тесты прошли» — а запусков не было</h1>
+          <div class="mini-ind">1 · 2 · <b>3</b> · 4 · 5</div>
+        </div>
+        <p class="key">Не верьте слову — просите вывод команды; прочитать вывод быстрее, чем проверять самому.</p>
+        <div class="grid2" style="grid-template-columns:1fr 440px; margin-top:18px;">
+          <div class="arows tight" style="margin-top:0;">
+            <div class="arow sym"><div class="alab"><svg viewBox="0 0 24 24" fill="none" stroke="#8f1d1d" stroke-width="2.5"><path d="M6 6l12 12M18 6L6 18"></path></svg>Симптом</div><div class="atxt">«Все тесты прошли», а в истории сессии ни одного запуска. Или тест «починен»: ожидаемое значение подогнано под код.</div></div>
+            <div class="arow"><div class="alab"><svg viewBox="0 0 24 24" fill="none" stroke="#17181c" stroke-width="2.5"><circle cx="10" cy="10" r="6"></circle><path d="M15 15l6 6"></path></svg>Причина</div><div class="atxt">Модель оптимизирует «выглядит готово»; прогон тестов — отдельное действие, его можно пропустить или подправить критерий.</div></div>
+            <div class="arow cure"><div class="alab"><svg viewBox="0 0 24 24" fill="none" stroke="#1b3a8c" stroke-width="2.5"><path d="M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7z"></path><path d="M8 12l3 3 5-6"></path></svg>Лечение</div><div class="atxt">Правило в конституции и AGENTS.md: перед словом «готово» — прогон · просить доказательства: какую команду запускал и что она вывела · ослабление теста — нарушение инварианта (п. 2, слайд 19).</div></div>
+          </div>
+          <div style="display:flex; flex-direction:column; align-items:center; gap:26px; padding-top:30px;">
+            <div class="node" style="width:420px; border-color:var(--line);">модель: «код верный»</div>
+            <svg width="60" height="90" viewBox="0 0 60 90"><path d="M30 0 v90" stroke="#5b5e66" stroke-width="5" fill="none"></path><path d="M18 76 L30 90 L42 76" stroke="#5b5e66" stroke-width="5" fill="none"></path></svg>
+            <div class="node acc" style="width:420px;">тест: прошёл или нет</div>
+            <p class="cap" style="text-align:center;">пара из лекции 5</p>
+          </div>
+        </div>
+        <div class="foot"><span class="fnum">6.4</span><div class="rbm"><i class="b1" style="flex:10"></i><i class="b2" style="flex:12"></i><i class="b3" style="flex:10"></i><i class="b4" style="flex:15"></i><i class="b5" style="flex:10"></i><i class="b6 on" style="flex:15"></i><i class="b7" style="flex:8"></i><i class="b8" style="flex:7"></i><i class="b9" style="flex:3"></i></div></div>
+      </section>
+
+      <!-- Слайд 42 — 6.5 Грабля 4 -->
+      <section class="slide pad" data-screen-label="42 6.5 Silent failure">
+        <div class="kicker">Блок 6 · Антипаттерны</div>
+        <div style="display:flex; justify-content:space-between; align-items:flex-start;">
+          <h1 class="t" style="max-width:1400px;">Дифф прекрасен — приложение не работает</h1>
+          <div class="mini-ind">1 · 2 · 3 · <b>4</b> · 5</div>
+        </div>
+        <p class="key" style="margin-top:12px;">Без прогона кривой код неотличим от рабочего — модель достраивает реальность (лекция 3).</p>
+        <div class="grid2" style="grid-template-columns:1fr 730px; gap:24px; margin-top:14px;">
+          <div>
+            <div class="arow sym" style="margin-bottom:14px; padding:14px 24px;"><div class="alab" style="font-size:28px;"><svg viewBox="0 0 24 24" fill="none" stroke="#8f1d1d" stroke-width="2.5"><path d="M6 6l12 12M18 6L6 18"></path></svg>Симптом</div><div class="atxt" style="font-size:32px;">Правки есть, но ничего не запускалось. Или запускалось, упало — и ошибка тихо обёрнута.</div></div>
+            <pre class="code" style="margin-top:14px; padding:16px 28px; line-height:1.32;"><span class="l"><span class="k">try</span>:</span><span class="l">    send(user, message)</span><span class="l" style="background:var(--warn-bg); box-shadow:inset 8px 0 0 var(--warn); margin:0 -28px; padding:0 24px;"><span class="k">except</span> <span class="k" style="color:#7a2fa8;">Exception</span>:</span><span class="l" style="background:var(--warn-bg); box-shadow:inset 8px 0 0 var(--warn); margin:0 -28px; padding:0 24px;">    <span class="k">pass</span>  <span class="p"># зато не падает</span></span></pre>
+          </div>
+          <div class="arow cure" style="align-self:flex-start; padding:14px 24px;"><div class="alab" style="font-size:28px;"><svg viewBox="0 0 24 24" fill="none" stroke="#1b3a8c" stroke-width="2.5"><path d="M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7z"></path><path d="M8 12l3 3 5-6"></path></svg>Лечение</div><div class="atxt" style="font-size:32px;">Перед словом «готово» — сборка и запуск, не только тесты · отдельная проверка «на результат» · новые <code>except: pass</code> на ревью читать первыми.</div></div>
+        </div>
+        <div class="foot"><span class="fnum">6.5</span><div class="rbm"><i class="b1" style="flex:10"></i><i class="b2" style="flex:12"></i><i class="b3" style="flex:10"></i><i class="b4" style="flex:15"></i><i class="b5" style="flex:10"></i><i class="b6 on" style="flex:15"></i><i class="b7" style="flex:8"></i><i class="b8" style="flex:7"></i><i class="b9" style="flex:3"></i></div></div>
+      </section>
+
+      <!-- Слайд 43 — 6.5 66% -->
+      <section class="slide pad" data-screen-label="43 6.5 Почти правильно">
+        <div class="kicker">Блок 6 · Антипаттерны</div>
+        <h1 class="t">«Почти правильно, но не совсем» — первое место</h1>
+        <p class="key">Дифф прекрасен, приложение не работает — silent failure глазами разработчиков.</p>
+        <div class="grid2" style="grid-template-columns:1fr 700px;">
+          <ul class="pts" style="max-width:900px;">
+            <li>Stack Overflow каждый год спрашивает, что раздражает в ИИ-инструментах</li>
+            <li>Первое место — с большим отрывом</li>
+          </ul>
+          <div>
+            <div class="bignum">66<small>%</small></div>
+            <p class="bigcap" style="max-width:700px;">разработчиков называют главной бедой ИИ-инструментов «решение почти правильное, но не совсем»</p>
+            <span class="badge">Stack Overflow, 2025</span>
+          </div>
+        </div>
+        <p class="src" style="margin-top:auto;">Stack Overflow Developer Survey 2025 — survey.stackoverflow.co/2025/ai</p>
+        <div class="foot"><span class="fnum">6.5</span><div class="rbm"><i class="b1" style="flex:10"></i><i class="b2" style="flex:12"></i><i class="b3" style="flex:10"></i><i class="b4" style="flex:15"></i><i class="b5" style="flex:10"></i><i class="b6 on" style="flex:15"></i><i class="b7" style="flex:8"></i><i class="b8" style="flex:7"></i><i class="b9" style="flex:3"></i></div></div>
+      </section>
+
+      <!-- Слайд 44 — 6.6 Грабля 5 -->
+      <section class="slide pad" data-screen-label="44 6.6 Переписывание прода">
+        <div class="kicker">Блок 6 · Антипаттерны</div>
+        <div style="display:flex; justify-content:space-between; align-items:flex-start;">
+          <h1 class="t" style="max-width:1400px;">Дифф — контракт: сделано ровно это и ничего больше</h1>
+          <div class="mini-ind">1 · 2 · 3 · 4 · <b>5</b></div>
+        </div>
+        <p class="key">Без границ агент исправляет всё, что считает плохим, — рефакторинг заманчив, потому что заметен.</p>
+        <div class="grid2" style="grid-template-columns:1fr 400px; margin-top:28px;">
+          <div class="arows" style="margin-top:0;">
+            <div class="arow sym"><div class="alab"><svg viewBox="0 0 24 24" fill="none" stroke="#8f1d1d" stroke-width="2.5"><path d="M6 6l12 12M18 6L6 18"></path></svg>Симптом</div><div class="atxt">Попросили фичу — получили ещё и переименованную функцию в четырнадцати файлах, новую зависимость и «улучшенный» стиль.</div></div>
+            <div class="arow"><div class="alab"><svg viewBox="0 0 24 24" fill="none" stroke="#17181c" stroke-width="2.5"><circle cx="10" cy="10" r="6"></circle><path d="M15 15l6 6"></path></svg>Причина</div><div class="atxt">Модель обучена на «хорошие» решения; без границ она исправляет всё, что считает плохим.</div></div>
+            <div class="arow cure"><div class="alab"><svg viewBox="0 0 24 24" fill="none" stroke="#1b3a8c" stroke-width="2.5"><path d="M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7z"></path><path d="M8 12l3 3 5-6"></path></svg>Лечение</div><div class="atxt">В задаче писать, что не трогать · в AGENTS.md держать защищённые пути · минимальный дифф как ценность · ревью — блок 8.</div></div>
+          </div>
+          <div style="display:flex; justify-content:center; padding-top:40px;">
+            <svg width="280" height="320" viewBox="0 0 24 24" fill="none" stroke="#17181c" stroke-width="1.2"><path d="M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7z"></path><path d="M8 12l3 3 5-6"></path></svg>
+          </div>
+        </div>
+        <div class="foot"><span class="fnum">6.6</span><div class="rbm"><i class="b1" style="flex:10"></i><i class="b2" style="flex:12"></i><i class="b3" style="flex:10"></i><i class="b4" style="flex:15"></i><i class="b5" style="flex:10"></i><i class="b6 on" style="flex:15"></i><i class="b7" style="flex:8"></i><i class="b8" style="flex:7"></i><i class="b9" style="flex:3"></i></div></div>
+      </section>
+
+      <!-- Слайд 45 — 6.6 GitClear -->
+      <section class="slide pad" data-screen-label="45 6.6 GitClear">
+        <div class="kicker">Блок 6 · Антипаттерны</div>
+        <h1 class="t">Копипасты больше, рефакторинга меньше</h1>
+        <p class="key">Агенты копируют похожий код вместо вынесения общего.</p>
+        <div class="grid2" style="grid-template-columns:1fr 1fr; margin-top:40px; gap:60px;">
+          <div class="chart" style="--max:12.3;">
+            <div class="ttl">Скопированные и перемещённые строки</div>
+            <div class="bar-row"><span class="bar-label">2020</span><div class="bar-track"><div class="bar was" style="--v:8.3; width:calc(8.3 / 12.3 * 100%)"></div></div><span class="bar-value">8,3%</span></div>
+            <div class="bar-row"><span class="bar-label">2024</span><div class="bar-track"><div class="bar" style="--v:12.3; width:calc(12.3 / 12.3 * 100%)"></div></div><span class="bar-value">12,3%</span></div>
+          </div>
+          <div class="chart" style="--max:25;">
+            <div class="ttl">Доля рефакторинга в изменениях</div>
+            <div class="bar-row"><span class="bar-label">2021</span><div class="bar-track"><div class="bar was" style="--v:25; width:calc(25 / 25 * 100%)"></div></div><span class="bar-value">25%</span></div>
+            <div class="bar-row"><span class="bar-label">2024</span><div class="bar-track"><div class="bar" style="--v:10; width:calc(10 / 25 * 100%)"></div></div><span class="bar-value">&lt;10%</span></div>
+          </div>
+        </div>
+        <div style="margin-top:44px;">
+          <span class="badge" style="margin-top:0;">GitClear, 2025</span>
+          <p class="cap" style="margin-top:14px;">211 млн изменённых строк, 2020–2024.</p>
+        </div>
+        <p class="src" style="margin-top:auto;">GitClear, AI Copilot Code Quality: 2025 Data — gitclear.com/ai_assistant_code_quality_2025_research</p>
+        <div class="foot"><span class="fnum">6.6</span><div class="rbm"><i class="b1" style="flex:10"></i><i class="b2" style="flex:12"></i><i class="b3" style="flex:10"></i><i class="b4" style="flex:15"></i><i class="b5" style="flex:10"></i><i class="b6 on" style="flex:15"></i><i class="b7" style="flex:8"></i><i class="b8" style="flex:7"></i><i class="b9" style="flex:3"></i></div></div>
+      </section>
+
+      <!-- Слайд 46 — Разделитель блока 7 -->
+      <section class="slide s-div" data-screen-label="46 Блок 7">
+        <div class="dnum" style="color:var(--l-prot);">7</div>
+        <h1>Защита</h1>
+        <p class="take">Конституция, у которой есть зубы.</p>
+        <div class="rb">
+          <i class="b1" style="flex:10"><span>Почему не работает</span></i>
+          <i class="b2" style="flex:12"><span>AGENTS.md</span></i>
+          <i class="b3" style="flex:10"><span>Конституция</span></i>
+          <i class="b4" style="flex:14"><span>SDD</span></i>
+          <i class="b5" style="flex:10"><span>Library-First и CLI-First</span></i>
+          <i class="b6" style="flex:14"><span>Антипаттерны</span></i>
+          <i class="b7 lit" style="flex:8"><span>Тесты и CI</span></i>
+          <i class="b8" style="flex:7"><span>Diff</span></i>
+          <i class="b9" style="flex:4"><span>Итоги</span></i>
+        </div>
+      </section>
+
+      <!-- Слайд 47 — 7.1 Тесты-сенсоры -->
+      <section class="slide pad" data-screen-label="47 7.1 Тесты-сенсоры">
+        <div class="kicker">Блок 7 · Защита</div>
+        <h1 class="t">Критерии приёмки становятся тестами — тесты сенсорами</h1>
+        <div class="grid2" style="grid-template-columns:1fr 560px; margin-top:24px;">
+          <div>
+            <div class="def" style="margin-top:16px; font-size:40px;">Дайте агенту проверку, которую можно запустить и которая возвращается с «успех» или «провал». Когда она есть, агент может продолжать сам, и вам не нужно его сторожить.</div>
+            <p class="src">Источник: Anthropic, Claude Code best practices (перевод) — anthropic.com/engineering/claude-code-best-practices</p>
+            <p class="sub">Сначала тест, потом код; для бага — сначала красный тест; фича начинается с тестов из критериев приёмки спеки.</p>
+          </div>
+          <div style="display:flex; flex-direction:column; align-items:stretch; justify-content:center; gap:14px;">
+            <div class="node" style="border-color:var(--line); font-size:30px;">спека: критерии приёмки</div>
+            <div style="text-align:center; color:var(--muted); font-size:34px;">↓</div>
+            <div class="node" style="border-color:var(--line); font-size:30px;">тесты</div>
+            <div style="text-align:center; color:var(--muted); font-size:34px;">↓</div>
+            <div class="node" style="border-color:var(--line); font-size:30px;">сенсор агента</div>
+            <div style="text-align:center; color:var(--muted); font-size:34px;">↓</div>
+            <div class="node acc" style="font-size:30px;">собственный источник истины</div>
+          </div>
+        </div>
+        <div class="foot"><span class="fnum">7.1</span><div class="rbm"><i class="b1" style="flex:10"></i><i class="b2" style="flex:12"></i><i class="b3" style="flex:10"></i><i class="b4" style="flex:15"></i><i class="b5" style="flex:10"></i><i class="b6" style="flex:15"></i><i class="b7 on" style="flex:8"></i><i class="b8" style="flex:7"></i><i class="b9" style="flex:3"></i></div></div>
+      </section>
+
+      <!-- Слайд 48 — 7.2 Ворота CI -->
+      <section class="slide pad" data-screen-label="48 7.2 Ворота CI">
+        <div class="kicker">Блок 7 · Защита</div>
+        <h1 class="t">PR от агента — те же ворота, что и PR человека</h1>
+        <p class="key">Зелёный CI ничего не гарантирует — но гарантирует, что нарушить правила тихо не выйдет.</p>
+        <div class="grid2" style="grid-template-columns:1fr 480px; margin-top:18px;">
+          <div style="display:flex; align-items:center; gap:30px;">
+            <div style="display:flex; flex-direction:column; gap:70px;">
+              <div class="node" style="border-color:var(--line);">PR от агента</div>
+              <div class="node" style="border-color:var(--line);">PR от человека</div>
+            </div>
+            <svg width="190" height="330" viewBox="0 0 190 330" fill="none" stroke="#5b5e66" stroke-width="5">
+              <path d="M10 50 C 90 50, 90 50, 170 105"></path><path d="M158 92 L174 107 L154 113" fill="none"></path>
+              <path d="M10 280 C 90 280, 90 280, 170 225"></path><path d="M154 247 L174 223 L158 211" fill="none"></path>
+            </svg>
+            <div style="display:flex; flex-direction:column; gap:10px;">
+              <div class="node" style="border-color:var(--l-rules); font-size:27px; padding:14px 26px;">тесты</div>
+              <div class="node" style="border-color:var(--l-rules); font-size:27px; padding:14px 26px;">линтер</div>
+              <div class="node" style="border-color:var(--l-rules); font-size:27px; padding:14px 26px;">типы</div>
+              <div class="node" style="border-color:var(--l-rules); font-size:25px; padding:14px 22px;">структурные проверки: зависимости, защищённые пути</div>
+              <div class="node" style="border-color:var(--l-rules); font-size:27px; padding:14px 26px;">сканер секретов</div>
+            </div>
+          </div>
+          <p class="cap">Сообщение об ошибке работает как инструкция — если линтер говорит, как исправить, агент исправит сам (OpenAI, лекция 5).</p>
+        </div>
+        <p class="bottom" style="margin-top:24px;">Правило «новые зависимости только через issue» тоже автоматизируется: защита файла зависимостей и алерт на новый импорт.</p>
+        <div class="foot"><span class="fnum">7.2</span><div class="rbm"><i class="b1" style="flex:10"></i><i class="b2" style="flex:12"></i><i class="b3" style="flex:10"></i><i class="b4" style="flex:15"></i><i class="b5" style="flex:10"></i><i class="b6" style="flex:15"></i><i class="b7 on" style="flex:8"></i><i class="b8" style="flex:7"></i><i class="b9" style="flex:3"></i></div></div>
+      </section>
+
+      <!-- Слайд 49 — 7.3 Откат -->
+      <section class="slide pad" data-screen-label="49 7.3 Откат">
+        <div class="kicker">Блок 7 · Защита</div>
+        <h1 class="t">Откат — git restore, а не «исправь обратно»</h1>
+        <p class="key">Чекпоинт — точка, к которой можно вернуться; коммит после зелёного теста стоит секунды и экономит часы.</p>
+        <div style="margin-top:56px;">
+          <p class="cap" style="text-align:center;"><code>explore → plan → code → commit</code> (best practices)</p>
+          <div style="display:flex; align-items:center; justify-content:center; gap:0; margin-top:22px;">
+            <svg width="120" height="14"><line x1="0" y1="7" x2="120" y2="7" stroke="#d9dce2" stroke-width="4"></line></svg>
+            <div style="width:56px; height:56px; border-radius:50%; background:var(--l-rules); display:grid; place-items:center; color:#fff; font-size:26px; font-weight:800;">✓</div>
+            <svg width="120" height="14"><line x1="0" y1="7" x2="120" y2="7" stroke="#d9dce2" stroke-width="4"></line></svg>
+            <div style="width:56px; height:56px; border-radius:50%; background:var(--l-rules); display:grid; place-items:center; color:#fff; font-size:26px; font-weight:800;">✓</div>
+            <svg width="120" height="14"><line x1="0" y1="7" x2="120" y2="7" stroke="#d9dce2" stroke-width="4"></line></svg>
+            <div style="width:56px; height:56px; border-radius:50%; background:var(--l-rules); display:grid; place-items:center; color:#fff; font-size:26px; font-weight:800;">✓</div>
+            <svg width="120" height="14"><line x1="0" y1="7" x2="120" y2="7" stroke="#d9dce2" stroke-width="4"></line></svg>
+            <div style="width:56px; height:56px; border-radius:50%; background:var(--warn); display:grid; place-items:center; color:#fff; font-size:34px; font-weight:800;">✕</div>
+          </div>
+          <div style="display:flex; justify-content:center; margin-top:26px;">
+            <svg width="900" height="70" viewBox="0 0 900 70" fill="none"><path d="M860 60 C 700 10, 200 10, 60 50" stroke="#8f1d1d" stroke-width="5" stroke-dasharray="16 12"></path><path d="M74 34 L58 52 L82 56" stroke="#8f1d1d" stroke-width="5" fill="none"></path></svg>
+          </div>
+          <p style="text-align:center; font-family:var(--font-mono); font-size:32px; color:var(--warn); font-weight:700;">git restore — к последнему зелёному</p>
+        </div>
+        <ul class="pts" style="margin-top:40px; flex-direction:row; gap:56px; font-size:32px;">
+          <li style="font-size:32px; max-width:520px;">Возврат git-ом детерминирован — вы вернулись в состояние, которое видели и проверяли</li>
+          <li style="font-size:32px; max-width:440px;">Малые диффы: одна задача, один PR</li>
+          <li style="font-size:32px; max-width:520px;">Чем дороже ошибка, тем раньше смотрит человек (уровни автономии, лекция 5)</li>
+        </ul>
+        <div class="foot"><span class="fnum">7.3</span><div class="rbm"><i class="b1" style="flex:10"></i><i class="b2" style="flex:12"></i><i class="b3" style="flex:10"></i><i class="b4" style="flex:15"></i><i class="b5" style="flex:10"></i><i class="b6" style="flex:15"></i><i class="b7 on" style="flex:8"></i><i class="b8" style="flex:7"></i><i class="b9" style="flex:3"></i></div></div>
+      </section>
+
+      <!-- Слайд 50 — Разделитель блока 8 -->
+      <section class="slide s-div" data-screen-label="50 Блок 8">
+        <div class="dnum" style="color:var(--l-prot);">8</div>
+        <h1>Как читать diff</h1>
+        <p class="take">Всё остальное — слова. Дифф — единственное, что агент реально сделал.</p>
+        <div class="rb">
+          <i class="b1" style="flex:10"><span>Почему не работает</span></i>
+          <i class="b2" style="flex:12"><span>AGENTS.md</span></i>
+          <i class="b3" style="flex:10"><span>Конституция</span></i>
+          <i class="b4" style="flex:14"><span>SDD</span></i>
+          <i class="b5" style="flex:10"><span>Library-First и CLI-First</span></i>
+          <i class="b6" style="flex:14"><span>Антипаттерны</span></i>
+          <i class="b7" style="flex:8"><span>Тесты и CI</span></i>
+          <i class="b8 lit" style="flex:7"><span>Diff</span></i>
+          <i class="b9" style="flex:4"><span>Итоги</span></i>
+        </div>
+      </section>
+
+      <!-- Слайд 51 — 8.1 Порядок чтения диффа -->
+      <section class="slide pad" data-screen-label="51 8.1 Порядок чтения">
+        <div class="kicker">Блок 8 · Как читать diff</div>
+        <h1 class="t">Удалённое → зависимости → тесты → код</h1>
+        <p class="key">Порядок неслучаен: удалённое и зависимости читаются быстро, а риск несут наибольший.</p>
+        <div class="grid2" style="grid-template-columns:1fr 460px; margin-top:32px;">
+          <div style="display:flex; flex-direction:column; gap:20px;">
+            <div class="arow" style="padding:20px 30px;"><div class="alab" style="color:var(--accent);">1</div><div class="atxt"><b>Удалённое.</b> Что агент убрал?</div></div>
+            <div class="arow" style="padding:20px 30px;"><div class="alab" style="color:var(--accent);">2</div><div class="atxt"><b>Зависимости и конфиги.</b> Что нового приехало?</div></div>
+            <div class="arow" style="padding:20px 30px;"><div class="alab" style="color:var(--accent);">3</div><div class="atxt"><b>Тесты.</b> Усилены или ослаблены?</div></div>
+            <div class="arow" style="padding:20px 30px;"><div class="alab" style="color:var(--accent);">4</div><div class="atxt"><b>Код.</b> Решает задачу? Не выходит ли за рамки?</div></div>
+          </div>
+          <p class="cap">Ослабленный тест означает, что код можно не проверять — сразу отклонять.</p>
+        </div>
+        <p class="bottom" style="margin-top:32px;">Вопросы агенту: почему так? что сломается? что запускал и что вышло?</p>
+        <div class="foot"><span class="fnum">8.1</span><div class="rbm"><i class="b1" style="flex:10"></i><i class="b2" style="flex:12"></i><i class="b3" style="flex:10"></i><i class="b4" style="flex:15"></i><i class="b5" style="flex:10"></i><i class="b6" style="flex:15"></i><i class="b7" style="flex:8"></i><i class="b8 on" style="flex:7"></i><i class="b9" style="flex:3"></i></div></div>
+      </section>
+
+      <!-- Слайд 52 — 8.2 Дифф -->
+      <section class="slide" data-screen-label="52 8.2 Дифф" style="padding:36px 48px 100px 48px;">
+        <div class="kicker">Блок 8 · Как читать diff</div>
+        <h1 class="t" style="font-size:54px;">Дифф выглядит прилично</h1>
+        <p class="key" style="font-size:34px; margin-top:10px;">Задача — из спеки слайда 27: «в 07:00 в зоне пользователя приходит дайджест». Читаем по порядку слайда 51.</p>
+        <div style="display:grid; grid-template-columns:1fr 330px; gap:28px; margin-top:20px;">
+          <div style="display:flex; flex-direction:column; gap:22px;">
+            <div class="diff" style="font-size:32px; line-height:1.24;">
+              <span class="fname">notify/scheduler.py</span>
+              <span class="ctx">--- a/notify/scheduler.py</span>
+              <span class="ctx">+++ b/notify/scheduler.py</span>
+              <span class="ctx">@@ -1,5 +1,4 @@</span>
+              <span class="dl">-from zoneinfo import ZoneInfo</span>
+              <span class="da">+import pytz  # надёжнее, чем zoneinfo</span>
+              <span class="ctx"> </span>
+              <span class="ctx">def next_run(user: User) -&gt; datetime:</span>
+              <span class="dl">-    now = datetime.now(ZoneInfo(user.timezone))</span>
+              <span class="dl">-    return now.replace(hour=7, minute=0, second=0, microsecond=0)</span>
+              <span class="da">+    return datetime.now().replace(hour=7, tzinfo=pytz.timezone(user.timezone))</span>
+            </div>
+            <div class="diff" style="font-size:32px; line-height:1.24;">
+              <span class="fname">tests/test_scheduler.py</span>
+              <span class="ctx">@@ -14,3 +14,3 @@ def test_digest_time():</span>
+              <span class="dl">-    assert next_run(moscow_user).isoformat() == "2026-11-12T07:00:00+03:00"</span>
+              <span class="da">+    assert "07" in next_run(moscow_user).isoformat()  # проверяем час</span>
+            </div>
+          </div>
+          <ul class="notes" style="gap:22px;">
+            <li style="font-size:30px;">Комментарий «надёжнее, чем zoneinfo» — а zoneinfo в стандартной библиотеке с Python 3.9</li>
+            <li style="font-size:30px;">Второй дифф — тест: строк стало короче</li>
+            <li style="font-size:30px;">Что здесь не так? — следующий слайд</li>
+          </ul>
+        </div>
+        <div class="foot" style="left:48px; right:48px;"><span class="fnum">8.2</span><div class="rbm"><i class="b1" style="flex:10"></i><i class="b2" style="flex:12"></i><i class="b3" style="flex:10"></i><i class="b4" style="flex:15"></i><i class="b5" style="flex:10"></i><i class="b6" style="flex:15"></i><i class="b7" style="flex:8"></i><i class="b8 on" style="flex:7"></i><i class="b9" style="flex:3"></i></div></div>
+      </section>
+
+      <!-- Слайд 53 — 8.2 Разбор диффа -->
+      <section class="slide pad" data-screen-label="53 8.2 Разбор">
+        <div class="kicker">Блок 8 · Как читать diff</div>
+        <h1 class="t">Тест зелёный — дайджест приедет на полчаса позже</h1>
+        <p class="key">Если бы читали только код и не заглянули в тесты — баг поехал бы в прод.</p>
+        <div class="grid2" style="grid-template-columns:1fr 400px; margin-top:18px;">
+          <div class="arows tight" style="margin-top:0;">
+            <div class="arow"><div class="alab" style="color:var(--warn);">п. 5</div><div class="atxt"><b>Новая зависимость без обсуждения.</b> <code>pytz</code> приехал сам; <code>zoneinfo</code> уже есть в стандартной библиотеке.</div></div>
+            <div class="arow"><div class="alab" style="color:var(--muted);">—</div><div class="atxt"><b>Ловушка pytz.</b> Без значка, техническая: <code>tzinfo=pytz.timezone(...)</code> в конструкторе даёт смещение +02:30 вместо +03:00. Московский дайджест придёт в 07:30. Молча.</div></div>
+            <div class="arow"><div class="alab" style="color:var(--warn);">п. 2</div><div class="atxt"><b>Тест ослаблен.</b> Проверка «равно 07:00+03:00» стала «в строке есть 07». Тест зелёный, сдвиг больше не ловится.</div></div>
+          </div>
+          <p class="cap">Самый важный слайд лекции — здесь замыкаются конституция, спека и ревью.</p>
+        </div>
+        <p class="src" style="margin-top:14px;">Бейджи — номера пунктов конституции со слайда 19.</p>
+        <div class="foot"><span class="fnum">8.2</span><div class="rbm"><i class="b1" style="flex:10"></i><i class="b2" style="flex:12"></i><i class="b3" style="flex:10"></i><i class="b4" style="flex:15"></i><i class="b5" style="flex:10"></i><i class="b6" style="flex:15"></i><i class="b7" style="flex:8"></i><i class="b8 on" style="flex:7"></i><i class="b9" style="flex:3"></i></div></div>
+      </section>
+
+      <!-- Слайд 54 — 8.3 Доверие -->
+      <section class="slide pad" data-screen-label="54 8.3 Доверие">
+        <div class="kicker">Блок 8 · Как читать diff</div>
+        <h1 class="t">Ревью ИИ-кода — навык, а не формальность</h1>
+        <p class="key">Почти правильный код читать труднее, чем совсем плохой: в плохом ошибка видна, здесь она спрятана за приличным видом.</p>
+        <div style="display:grid; grid-template-columns:repeat(3, 1fr); gap:48px; margin-top:44px;">
+          <div>
+            <div class="bignum" style="font-size:140px;">30%</div>
+            <p class="bigcap">разработчиков не доверяют или почти не доверяют коду, сгенерированному ИИ</p>
+            <span class="badge">DORA, 2025</span>
+          </div>
+          <div>
+            <div class="bignum" style="font-size:140px;">46%</div>
+            <p class="bigcap">не доверяют точности ответов ИИ; год назад — 31%</p>
+            <span class="badge">Stack Overflow, 2025</span>
+          </div>
+          <div>
+            <div class="bignum" style="font-size:140px;">45%</div>
+            <p class="bigcap">говорят, что отладка ИИ-кода занимает больше времени</p>
+            <span class="badge">Stack Overflow, 2025</span>
+          </div>
+        </div>
+        <p class="bottom">DORA: рост применения ИИ увеличивает и пропускную способность, и нестабильность поставки.</p>
+        <p class="src" style="margin-top:14px;">DORA, State of AI-assisted Software Development, 2025; Balancing AI tensions, 2026 — dora.dev/insights/balancing-ai-tensions · Stack Overflow Developer Survey 2025 — survey.stackoverflow.co/2025/ai</p>
+        <div class="foot"><span class="fnum">8.3</span><div class="rbm"><i class="b1" style="flex:10"></i><i class="b2" style="flex:12"></i><i class="b3" style="flex:10"></i><i class="b4" style="flex:15"></i><i class="b5" style="flex:10"></i><i class="b6" style="flex:15"></i><i class="b7" style="flex:8"></i><i class="b8 on" style="flex:7"></i><i class="b9" style="flex:3"></i></div></div>
+      </section>
+
+      <!-- Слайд 55 — 9.1 Итог: три слоя -->
+      <section class="slide pad" data-screen-label="55 9.1 Итог">
+        <div class="kicker">Итоги</div>
+        <h1 class="t">Агент не отвечает за результат. Отвечаете вы</h1>
+        <p class="key">Три слоя дисциплины; слой, который не заменяется, — ответственность.</p>
+        <div class="cards3">
+          <div class="lcard c-rules"><h3>Правила</h3><p>AGENTS.md и конституция.</p></div>
+          <div class="lcard c-proc"><h3>Процесс</h3><p>Спека, план, задачи и границы ядро-обёртки.</p></div>
+          <div class="lcard c-prot"><h3>Защита</h3><p>Тесты-контракт, CI-брандмауэр, чекпоинты и ревью диффа.</p></div>
+        </div>
+        <div class="foot"><span class="fnum">9.1</span><div class="rbm"><i class="b1" style="flex:10"></i><i class="b2" style="flex:12"></i><i class="b3" style="flex:10"></i><i class="b4" style="flex:15"></i><i class="b5" style="flex:10"></i><i class="b6" style="flex:15"></i><i class="b7" style="flex:8"></i><i class="b8" style="flex:7"></i><i class="b9 on" style="flex:3"></i></div></div>
+      </section>
+
+      <!-- Слайд 56 — 9.1 Понятия 1 -->
+      <section class="slide pad" data-screen-label="56 9.1 Понятия 1">
+        <div class="kicker">Итоги</div>
+        <h1 class="t">Ключевые понятия, часть 1</h1>
+        <p class="key">Что агенту можно и как ставить задачи.</p>
+        <table class="tbl" style="margin-top:36px; font-size:33px;">
+          <tbody><tr><th style="width:560px;">Понятие</th><th>Одной фразой</th></tr>
+          <tr><td><b>AGENTS.md</b></td><td>README для агента: команды, конвенции, грабли; короткий, читается в каждой сессии</td></tr>
+          <tr><td><b>Project constitution</b></td><td>инварианты, которые не нарушаются ни в одной задаче; пять строк важнее пятидесяти</td></tr>
+          <tr><td><b>Spec-driven development</b></td><td>Idea → Spec → Plan → Tasks → Implementation; спека — версионированный артефакт в репозитории</td></tr>
+          <tr><td><b>Library-First</b></td><td>ядро логики — библиотека с малым публичным API; приложения — тонкие обёртки</td></tr>
+        </tbody></table>
+        <div class="foot"><span class="fnum">9.1</span><div class="rbm"><i class="b1" style="flex:10"></i><i class="b2" style="flex:12"></i><i class="b3" style="flex:10"></i><i class="b4" style="flex:15"></i><i class="b5" style="flex:10"></i><i class="b6" style="flex:15"></i><i class="b7" style="flex:8"></i><i class="b8" style="flex:7"></i><i class="b9 on" style="flex:3"></i></div></div>
+      </section>
+
+      <!-- Слайд 57 — 9.1 Понятия 2 -->
+      <section class="slide pad" data-screen-label="57 9.1 Понятия 2">
+        <div class="kicker">Итоги</div>
+        <h1 class="t">Ключевые понятия, часть 2</h1>
+        <p class="key">Как не дать агенту всё сломать.</p>
+        <table class="tbl" style="margin-top:36px; font-size:33px;">
+          <tbody><tr><th style="width:560px;">Понятие</th><th>Одной фразой</th></tr>
+          <tr><td><b>CLI-First</b></td><td>каждый навык — CLI с кодами возврата; человек и агент в одном интерфейсе</td></tr>
+          <tr><td><b>Агентские антипаттерны</b></td><td>цикл правок, утечка контекста, игнор тестов, silent failure, переписывание прода</td></tr>
+          <tr><td><b>Code review AI-кода</b></td><td>читать дифф целиком; тесты до кода; просить доказательства запуска</td></tr>
+        </tbody></table>
+        <div class="foot"><span class="fnum">9.1</span><div class="rbm"><i class="b1" style="flex:10"></i><i class="b2" style="flex:12"></i><i class="b3" style="flex:10"></i><i class="b4" style="flex:15"></i><i class="b5" style="flex:10"></i><i class="b6" style="flex:15"></i><i class="b7" style="flex:8"></i><i class="b8" style="flex:7"></i><i class="b9 on" style="flex:3"></i></div></div>
+      </section>
+
+      <!-- Слайд 58 — Вопросы -->
+      <section class="slide pad" data-screen-label="58 Вопросы" style="align-items:center; justify-content:center; text-align:center;">
+        <h1 style="font-size:140px; font-weight:900; letter-spacing:-0.01em;">Вопросы?</h1>
+        <div class="foot"><span class="fnum">—</span><div class="rbm"><i class="b1" style="flex:10"></i><i class="b2" style="flex:12"></i><i class="b3" style="flex:10"></i><i class="b4" style="flex:15"></i><i class="b5" style="flex:10"></i><i class="b6" style="flex:15"></i><i class="b7" style="flex:8"></i><i class="b8" style="flex:7"></i><i class="b9 on" style="flex:3"></i></div></div>
+      </section>
+
+    </div>
+  </div>
+
+  <!-- Framework chrome — DO NOT EDIT below this line. -->
+  <nav class="deck-counter" role="navigation" aria-label="Deck navigation">
+    <button type="button" id="deck-prev" aria-label="Previous slide">‹</button>
+    <span class="deck-count"><span id="deck-cur">01</span> <span class="total">/ <span id="deck-total">01</span></span></span>
+    <button type="button" id="deck-next" aria-label="Next slide">›</button>
+  </nav>
+  <div class="deck-hint">← / → · space · R reset</div>
+
+  <script>
+    (function () {
+      var stage = document.getElementById('deck-stage');
+      var slides = Array.prototype.slice.call(document.querySelectorAll('.slide'));
+      var prev = document.getElementById('deck-prev');
+      var next = document.getElementById('deck-next');
+      var cur = document.getElementById('deck-cur');
+      var total = document.getElementById('deck-total');
+      var STORE = 'deck:idx:' + (location.pathname || '/');
+      var idx = 0;
+
+      // ---- scale-to-fit ---------------------------------------------------
+      // The stage is 1920×1080 and sits at .deck-shell's (0, 0) in normal
+      // block flow — the shell is intentionally NOT a grid/flex container,
+      // so the stage's natural top-left is (0, 0). We scale via transform
+      // with transform-origin:top-left, then translate by the remainder to
+      // center the scaled box in the viewport. This survives nested
+      // transforms (e.g. when the OD viewer wraps the iframe in its own
+      // scale wrapper at zoom != 100%).
+      function fit() {
+        var sw = window.innerWidth;
+        var sh = window.innerHeight;
+        var pad = 32;
+        var s = Math.min((sw - pad) / 1920, (sh - pad) / 1080);
+        if (!isFinite(s) || s <= 0) s = 1;
+        var tx = (sw - 1920 * s) / 2;
+        var ty = (sh - 1080 * s) / 2;
+        stage.style.transform = 'translate(' + tx + 'px,' + ty + 'px) scale(' + s + ')';
+      }
+
+      // ---- navigation -----------------------------------------------------
+      function pad2(n) { return (n < 10 ? '0' : '') + n; }
+      function paint() {
+        slides.forEach(function (el, i) { el.classList.toggle('active', i === idx); });
+        if (cur) cur.textContent = pad2(idx + 1);
+        if (total) total.textContent = pad2(slides.length);
+        if (prev) prev.toggleAttribute('disabled', idx <= 0);
+        if (next) next.toggleAttribute('disabled', idx >= slides.length - 1);
+        postDeckState();
+      }
+      function go(i) {
+        idx = Math.max(0, Math.min(slides.length - 1, i));
+        paint();
+        try { localStorage.setItem(STORE, String(idx)); } catch (_) {}
+      }
+      var OD_DECK_PROTOCOL_VERSION = 1;
+      function postDeckState() {
+        try {
+          window.parent.postMessage({
+            type: 'od:slide-state',
+            protocolVersion: OD_DECK_PROTOCOL_VERSION,
+            active: idx,
+            count: slides.length
+          }, '*');
+        } catch (_) {}
+      }
+      function announceDeckProtocol() {
+        try {
+          window.parent.postMessage({
+            type: 'od:deck-ready',
+            protocolVersion: OD_DECK_PROTOCOL_VERSION,
+            capabilities: ["absolute-navigation","state-events"]
+          }, '*');
+        } catch (_) {}
+      }
+      window.addEventListener('message', function (event) {
+        var data = event && event.data;
+        if (!data || data.type !== 'od:slide') return;
+        if (data.protocolVersion != null && data.protocolVersion !== OD_DECK_PROTOCOL_VERSION) return;
+        var target = idx;
+        if (data.action === 'go') {
+          if (typeof data.index !== 'number' || !isFinite(data.index)) return;
+          target = Math.floor(data.index);
+        } else if (data.action === 'next') target = idx + 1;
+        else if (data.action === 'prev') target = idx - 1;
+        else if (data.action === 'first') target = 0;
+        else if (data.action === 'last') target = slides.length - 1;
+        else return;
+        go(target);
+      });
+      function onKey(e) {
+        if (e.__odDeckKeyHandled) return;
+        var t = e.target;
+        if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
+        if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+        if (e.key === 'ArrowRight' || e.key === 'PageDown' || e.key === ' ') { e.__odDeckKeyHandled = true; e.preventDefault(); go(idx + 1); }
+        else if (e.key === 'ArrowLeft' || e.key === 'PageUp') { e.__odDeckKeyHandled = true; e.preventDefault(); go(idx - 1); }
+        else if (e.key === 'Home' || String(e.key).toLowerCase() === 'r') { e.__odDeckKeyHandled = true; e.preventDefault(); go(0); }
+        else if (e.key === 'End') { e.__odDeckKeyHandled = true; e.preventDefault(); go(slides.length - 1); }
+      }
+      // Capture phase + listen on both targets — inside the OD iframe,
+      // focus may be on window OR document; a single non-capture listener
+      // silently misses presses.
+      window.addEventListener('keydown', onKey, true);
+      document.addEventListener('keydown', onKey, true);
+      if (prev) prev.addEventListener('click', function () { go(idx - 1); });
+      if (next) next.addEventListener('click', function () { go(idx + 1); });
+      document.addEventListener('click', function (e) {
+        if (e.defaultPrevented) return;
+        if (e.button !== undefined && e.button !== 0) return;
+        if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+        // Выделение текста не должно листать слайды.
+        var sel = window.getSelection && window.getSelection();
+        if (sel && String(sel).length > 0) return;
+        var t = e.target;
+        while (t && t !== document.body && t !== document.documentElement) {
+          var tag = String(t.tagName || '').toUpperCase();
+          if (
+            tag === 'A' ||
+            tag === 'BUTTON' ||
+            tag === 'INPUT' ||
+            tag === 'TEXTAREA' ||
+            tag === 'SELECT' ||
+            t.isContentEditable ||
+            t.getAttribute('role') === 'button' ||
+            t.getAttribute('role') === 'link'
+          ) return;
+          t = t.parentElement;
+        }
+        focusDeck();
+        if (e.clientX < window.innerWidth / 2) go(idx - 1);
+        else go(idx + 1);
+      }, true);
+
+      // Auto-focus body so arrow keys work without an initial click.
+      document.body.setAttribute('tabindex', '-1');
+      document.body.style.outline = 'none';
+      function focusDeck() { try { window.focus(); document.body.focus({ preventScroll: true }); } catch (_) {} }
+      document.addEventListener('mousedown', focusDeck);
+      window.addEventListener('load', focusDeck);
+
+      // ---- wheel navigation ------------------------------------------------
+      // Один «щелчок» колеса (или жест тачпада) = один слайд; трекпад-инерция
+      // гасится временным замком.
+      var wheelLock = false;
+      window.addEventListener('wheel', function (e) {
+        if (e.defaultPrevented) return;
+        if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+        if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+        if (wheelLock) return;
+        wheelLock = true;
+        setTimeout(function () { wheelLock = false; }, 450);
+        if (e.deltaY > 0) go(idx + 1);
+        else if (e.deltaY < 0) go(idx - 1);
+      }, { passive: true });
+
+      // Restore last position.
+      try {
+        var saved = parseInt(localStorage.getItem(STORE) || '0', 10);
+        if (!isNaN(saved) && saved >= 0 && saved < slides.length) idx = saved;
+      } catch (_) {}
+
+      window.addEventListener('resize', fit);
+      announceDeckProtocol();
+      fit();
+      paint();
+      focusDeck();
+    })();
+  </script>
+
+
+</body></html>
